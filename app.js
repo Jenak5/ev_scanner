@@ -104,7 +104,7 @@ let INJURY_DB={};
 let NEWS_DB={};
 let SCOREBOARD={};
 let S={
-  tab:'scan',apiKey:'',bankroll:100,kellyMult:.25,scanning:false,scanProgress:0,scanStatus:'',
+  tab:'scan',apiKey:'',sharpKey:'',oddsProvider:'espn',bankroll:100,kellyMult:.25,scanning:false,scanProgress:0,scanStatus:'',
   edges:[],results:[],slips:[{name:'Slip 1',legs:[]}],activeSlip:0,filterSport:'ALL',sortBy:'ev',
   expandedIdx:null,minGrade:'B+',filterSource:'ALL',filterVerdict:'ALL',
   selectedSports:CORE_SPORTS.slice(),includeOtherSports:false,scanMode:'quick',
@@ -118,7 +118,7 @@ let autoTimer=null;
 function save(){
   try{
     localStorage.setItem('evpro5',JSON.stringify({
-      apiKey:S.apiKey,bankroll:S.bankroll,kellyMult:S.kellyMult,results:S.results,edges:S.edges,
+      apiKey:S.apiKey,sharpKey:S.sharpKey,oddsProvider:S.oddsProvider,bankroll:S.bankroll,kellyMult:S.kellyMult,results:S.results,edges:S.edges,
       slips:S.slips,activeSlip:S.activeSlip,minGrade:S.minGrade,selectedSports:S.selectedSports,
       includeOtherSports:S.includeOtherSports,scanMode:S.scanMode,autoRefresh:S.autoRefresh,
       autoMins:S.autoMins,blendModel:S.blendModel,manualNotes:S.manualNotes,matchups:S.matchups,
@@ -135,7 +135,7 @@ function load(){
       if(old)d={apiKey:old.apiKey,bankroll:old.bankroll,kellyMult:old.kellyMult,results:old.results,edges:old.edges,slips:old.slips,activeSlip:old.activeSlip};
     }
     if(!d)return;
-    S.apiKey=d.apiKey||'';S.bankroll=d.bankroll||100;S.kellyMult=d.kellyMult||.25;
+    S.apiKey=d.apiKey||'';S.sharpKey=d.sharpKey||'';S.oddsProvider=d.oddsProvider||'espn';S.bankroll=d.bankroll||100;S.kellyMult=d.kellyMult||.25;
     S.results=d.results||[];S.edges=d.edges||[];S.slips=d.slips||[{name:'Slip 1',legs:[]}];
     S.activeSlip=d.activeSlip||0;if(!S.slips.length)S.slips=[{name:'Slip 1',legs:[]}];
     if(S.activeSlip>=S.slips.length)S.activeSlip=0;
@@ -300,9 +300,9 @@ async function fetchScoreboard(sportKey){
         });
         const notes=(comp.notes||[]).map(n=>n.headline).filter(Boolean);
         games.push({
-          id:ev.id,sportKey,home,away,name:ev.name,date:ev.date,
+          id:ev.id,competitionId:comp.id||ev.id,sportKey,home,away,name:ev.name,date:ev.date,
           status:((comp.status||{}).type||{}).description||'',
-          notes,neutral:!!comp.neutralSite
+          notes,neutral:!!comp.neutralSite,odds:(comp.odds||[])[0]||null
         });
       });
     }catch(e){}
@@ -441,7 +441,10 @@ function skepticPass(edge){
     flags.push('Active injury alert: '+inj.playerHit[0].player+' is '+inj.playerHit[0].status);
     verdict='DROP';
   }
-  if(bookCount<3){flags.push('Thin book count ('+bookCount+')');if(verdict==='KEEP')verdict='RECHECK'}
+  if(edge.pricingSource==='espn-free'||edge.singleBook){
+    flags.push('Single-book DraftKings-only line — no sharp multi-book confirmation');
+    if(verdict==='KEEP' && edge.ev>=0.08)verdict='RECHECK';
+  }else if(bookCount<3){flags.push('Thin book count ('+bookCount+') — not a sharp multi-book consensus');if(verdict==='KEEP')verdict='RECHECK'}
   if(bestIsLoneOutlier && !sharpBooks.length && edge.pricingSource!=='sharp'){
     flags.push('Single-book outlier with no sharp confirmation');
     if(verdict==='KEEP')verdict='RECHECK';
@@ -673,53 +676,276 @@ function buildPropEdges(propsData,event,sportKey){
 }
 
 // ═══════════════════════════════════════════════════════════════
+// FREE ESPN LIVE MODE + SHARPAPI
+// ═══════════════════════════════════════════════════════════════
+const SHARP_LEAGUE={
+  americanfootball_nfl:'nfl',americanfootball_ncaaf:'ncaaf',basketball_nba:'nba',
+  basketball_ncaab:'ncaab',icehockey_nhl:'nhl',baseball_mlb:'mlb',
+  basketball_wnba:'wnba',soccer_epl:'england_-_premier_league'
+};
+function parseAmerican(v){
+  if(v==null||v==='')return null;
+  const n=parseInt(String(v).replace('+','').replace('−','-'),10);
+  return isNaN(n)||n===0?null:n;
+}
+function espnCloseOdds(side){return parseAmerican((((side||{}).close)||{}).odds)}
+function espnCloseLine(side){
+  const line=(((side||{}).close)||{}).line;
+  if(line==null||line==='')return null;
+  const n=parseFloat(String(line).replace(/[ou]/ig,''));
+  return isNaN(n)?null:n;
+}
+function extractEspnDkOdds(odds){
+  if(!odds)return null;
+  const ml=odds.moneyline||{},sp=odds.pointSpread||{},tot=odds.total||{};
+  const homeML=espnCloseOdds(ml.home)??parseAmerican((odds.homeTeamOdds||{}).moneyLine);
+  const awayML=espnCloseOdds(ml.away)??parseAmerican((odds.awayTeamOdds||{}).moneyLine);
+  const spread=odds.spread!=null?Number(odds.spread):espnCloseLine(sp.home);
+  const homeSpreadOdds=espnCloseOdds(sp.home)??parseAmerican((odds.homeTeamOdds||{}).spreadOdds);
+  const awaySpreadOdds=espnCloseOdds(sp.away)??parseAmerican((odds.awayTeamOdds||{}).spreadOdds);
+  const total=odds.overUnder!=null?Number(odds.overUnder):espnCloseLine(tot.over);
+  const overOdds=espnCloseOdds(tot.over)??parseAmerican(odds.overOdds);
+  const underOdds=espnCloseOdds(tot.under)??parseAmerican(odds.underOdds);
+  if(homeML==null&&awayML==null&&homeSpreadOdds==null&&overOdds==null)return null;
+  return{provider:(odds.provider||{}).displayName||(odds.provider||{}).name||'DraftKings',homeML,awayML,spread,homeSpreadOdds,awaySpreadOdds,total,overOdds,underOdds};
+}
+async function fetchEspnSummary(sportKey,eventId){
+  const m=ESPN_MAP[sportKey];if(!m)return null;
+  try{return await espnGet('/apis/site/v2/sports/'+m.sport+'/'+m.league+'/summary?event='+eventId)}
+  catch(e){return null}
+}
+function predictorFromSummary(data){
+  const p=(data&&data.predictor)||{};
+  const home=Number((p.homeTeam||{}).gameProjection),away=Number((p.awayTeam||{}).gameProjection);
+  if(!isNaN(home)&&!isNaN(away)&&(home+away)>0)return{homeProb:home/100,awayProb:away/100,source:'espn-predictor'};
+  return null;
+}
+function deVigTwoWay(a,b){
+  if(a==null||b==null)return null;
+  const pa=americanToProb(a),pb=americanToProb(b),t=pa+pb;
+  if(t<=0)return null;
+  return{a:pa/t,b:pb/t};
+}
+function pushEspnEdge(edges,base){
+  const fair=base.fairProb,bestProb=americanToProb(base.bestPrice);
+  if(fair==null||bestProb==null)return;
+  const ev=calcEv(fair,bestProb);
+  if(ev<.015||fair<.05)return;
+  const k=kellyF(fair,bestProb,S.kellyMult);
+  const edge=Object.assign({
+    bookProb:bestProb,ev,grade:getGrade(ev),kelly:k*100,wager:Math.round(S.bankroll*k*100)/100,
+    allBooks:[{name:base.bestBook,price:base.bestPrice}],bookCount:1,singleBook:true,
+    source:'espn-free',pricingSource:'espn-free',pricingLabel:'ESPN Free · DraftKings vs Model',
+    pricedAt:S.pricedAt,sharpConfirmed:false
+  },base);
+  edge.injuries=relevantInjuries(edge).all.slice(0,6);
+  edges.push(edge);
+}
+async function buildEspnEdgesForGame(game,sportKey){
+  const sport=SPORTS_MAP[sportKey];
+  let odds=extractEspnDkOdds(game.odds);
+  let pred=null;
+  if(!odds || odds.homeML==null || odds.homeSpreadOdds==null){
+    const summary=await fetchEspnSummary(sportKey,game.id);
+    if(summary){
+      odds=odds||extractEspnDkOdds((summary.pickcenter||[])[0]);
+      pred=predictorFromSummary(summary);
+    }
+  }else{
+    const summary=await fetchEspnSummary(sportKey,game.id);
+    pred=predictorFromSummary(summary);
+  }
+  if(!odds)return[];
+  const model=computeModelEdge(game.home,game.away,sportKey);
+  const edges=[];
+  const event=game.away+' vs '+game.home;
+  const common={sport:sport.name,sportEmoji:sport.e,sportColor:sport.c,sportKey,event,homeTeam:game.home,awayTeam:game.away,eventId:game.id,commenceTime:game.date,time:fmtTime(game.date),bestBook:odds.provider||'DraftKings'};
+  const mlFair=deVigTwoWay(odds.homeML,odds.awayML);
+  if(odds.homeML!=null){
+    const modelProb=pred?pred.homeProb:(model?model.homeProb:null);
+    if(modelProb!=null)pushEspnEdge(edges,Object.assign({},common,{player:game.home,stat:'Moneyline',marketKey:'h2h',outcomeName:game.home,line:'',direction:'ML',fairProb:modelProb,marketFair:mlFair?mlFair.a:null,modelProb,bestPrice:odds.homeML,homeRating:model&&model.homeRating,awayRating:model&&model.awayRating,ratingSource:pred?pred.source:(model&&model.ratingSource)}));
+  }
+  if(odds.awayML!=null){
+    const modelProb=pred?pred.awayProb:(model?model.awayProb:null);
+    if(modelProb!=null)pushEspnEdge(edges,Object.assign({},common,{player:game.away,stat:'Moneyline',marketKey:'h2h',outcomeName:game.away,line:'',direction:'ML',fairProb:modelProb,marketFair:mlFair?mlFair.b:null,modelProb,bestPrice:odds.awayML,homeRating:model&&model.homeRating,awayRating:model&&model.awayRating,ratingSource:pred?pred.source:(model&&model.ratingSource)}));
+  }
+  if(model&&odds.spread!=null&&odds.homeSpreadOdds!=null&&odds.awaySpreadOdds!=null){
+    const homeCover=normalCdf((model.predictedMargin+odds.spread)/model.spreadStd);
+    const spFair=deVigTwoWay(odds.homeSpreadOdds,odds.awaySpreadOdds);
+    const homeLine=odds.spread, awayLine=-odds.spread;
+    pushEspnEdge(edges,Object.assign({},common,{player:game.home,stat:'Spread',marketKey:'spreads',outcomeName:game.home,line:'',direction:homeLine>0?'+'+homeLine:String(homeLine),fairProb:homeCover,marketFair:spFair?spFair.a:null,modelProb:homeCover,bestPrice:odds.homeSpreadOdds,predictedMargin:model.predictedMargin,homeRating:model.homeRating,awayRating:model.awayRating,ratingSource:model.ratingSource}));
+    pushEspnEdge(edges,Object.assign({},common,{player:game.away,stat:'Spread',marketKey:'spreads',outcomeName:game.away,line:'',direction:awayLine>0?'+'+awayLine:String(awayLine),fairProb:1-homeCover,marketFair:spFair?spFair.b:null,modelProb:1-homeCover,bestPrice:odds.awaySpreadOdds,predictedMargin:model.predictedMargin,homeRating:model.homeRating,awayRating:model.awayRating,ratingSource:model.ratingSource}));
+  }
+  if(model&&model.predictedTotal!=null&&odds.total!=null&&odds.overOdds!=null&&odds.underOdds!=null){
+    const overProb=normalCdf((model.predictedTotal-odds.total)/model.totalStd);
+    const tFair=deVigTwoWay(odds.overOdds,odds.underOdds);
+    pushEspnEdge(edges,Object.assign({},common,{player:event,stat:'Total',marketKey:'totals',outcomeName:'Over',line:odds.total,direction:'OVER',fairProb:overProb,marketFair:tFair?tFair.a:null,modelProb:overProb,bestPrice:odds.overOdds,predictedTotal:model.predictedTotal}));
+    pushEspnEdge(edges,Object.assign({},common,{player:event,stat:'Total',marketKey:'totals',outcomeName:'Under',line:odds.total,direction:'UNDER',fairProb:1-overProb,marketFair:tFair?tFair.b:null,modelProb:1-overProb,bestPrice:odds.underOdds,predictedTotal:model.predictedTotal}));
+  }
+  return edges;
+}
+async function runEspnLiveScan(sportKeys){
+  let allEdges=[],gamesSeen=0,gamesWithOdds=0;
+  const keys=sportKeys.filter(k=>ESPN_MAP[k]);
+  for(let si=0;si<keys.length;si++){
+    const sportKey=keys[si],sport=SPORTS_MAP[sportKey];
+    const games=(SCOREBOARD[sportKey]||[]).filter(g=>g.status!=='Final');
+    for(let gi=0;gi<games.length;gi++){
+      const game=games[gi];
+      gamesSeen++;
+      S.scanStatus='ESPN Free: '+sport.name+' '+game.away+' @ '+game.home;
+      S.scanProgress=((si+gi/Math.max(games.length,1))/Math.max(keys.length,1))*100;render();
+      try{
+        const edges=await buildEspnEdgesForGame(game,sportKey);
+        if(edges.length||game.odds)gamesWithOdds++;
+        allEdges=allEdges.concat(edges);
+      }catch(e){}
+      await new Promise(r=>setTimeout(r,40));
+    }
+  }
+  return{allEdges,gamesSeen,gamesWithOdds};
+}
+async function sharpGet(path){
+  const res=await fetch('https://api.sharpapi.io/api/v1'+path,{headers:{'X-API-Key':S.sharpKey}});
+  const rem=res.headers.get('X-RateLimit-Remaining');
+  if(rem!=null)S.creditsRemaining=Number(rem);
+  let body=null;
+  try{body=await res.json()}catch(e){}
+  if(!res.ok){
+    const msg=(body&&body.error&&(body.error.message||body.error.code))||('HTTP '+res.status);
+    const err=new Error(msg);err.status=res.status;err.body=body;throw err;
+  }
+  return body;
+}
+function sharpMarketKey(type){
+  const t=String(type||'');
+  if(t==='moneyline'||t==='h2h')return 'h2h';
+  if(/spread|handicap|run_line|puck_line/.test(t))return 'spreads';
+  if(/total/.test(t) && !/team_total/.test(t))return 'totals';
+  return null;
+}
+function sharpRowsToGames(rows){
+  const games={};
+  (rows||[]).forEach(row=>{
+    if(row.is_active===false)return;
+    const mkt=sharpMarketKey(row.market_type);if(!mkt)return;
+    const id=row.event_id||((row.away_team||'')+'@'+(row.home_team||''));
+    if(!games[id])games[id]={id,home_team:row.home_team,away_team:row.away_team,commence_time:row.start_time||row.event_start_time,bookmakers:{}};
+    const book=row.sportsbook||'unknown';
+    if(!games[id].bookmakers[book])games[id].bookmakers[book]={title:book,markets:{}};
+    if(!games[id].bookmakers[book].markets[mkt])games[id].bookmakers[book].markets[mkt]={key:mkt,outcomes:[]};
+    const price=row.odds_american;
+    if(price==null)return;
+    games[id].bookmakers[book].markets[mkt].outcomes.push({name:row.selection,price,point:row.line!=null?Number(row.line):undefined});
+  });
+  return Object.values(games).map(g=>({
+    id:g.id,home_team:g.home_team,away_team:g.away_team,commence_time:g.commence_time,
+    bookmakers:Object.values(g.bookmakers).map(b=>({title:b.title,markets:Object.values(b.markets)}))
+  }));
+}
+async function runSharpApiScan(sportKeys){
+  let allEdges=[];
+  for(let si=0;si<sportKeys.length;si++){
+    const sportKey=sportKeys[si],league=SHARP_LEAGUE[sportKey];
+    if(!league||!SPORTS_MAP[sportKey])continue;
+    S.scanStatus='SharpAPI: pricing '+SPORTS_MAP[sportKey].name+'...';
+    S.scanProgress=(si/sportKeys.length)*100;render();
+    let cursor=null,pages=0,rows=[];
+    do{
+      const qs='?league='+encodeURIComponent(league)+'&market=main&period=full_game&limit=200'+(cursor?'&cursor='+encodeURIComponent(cursor):'');
+      const data=await sharpGet('/odds'+qs);
+      rows=rows.concat(data.data||[]);
+      cursor=(data.pagination||{}).next_cursor||null;
+      pages++;
+      await new Promise(r=>setTimeout(r,5200)); // free tier is 12 req/min
+    }while(cursor && pages<1);
+    const games=sharpRowsToGames(rows);
+    games.forEach(game=>{
+      if(game.commence_time && new Date(game.commence_time).getTime()<Date.now()-3*3600000)return;
+      const model=computeModelEdge(game.home_team,game.away_team,sportKey);
+      const built=buildGameEdges(game,sportKey,model).map(e=>Object.assign(e,{pricingLabel:e.pricingLabel||'SharpAPI multi-book'}));
+      allEdges=allEdges.concat(built);
+    });
+  }
+  return allEdges;
+}
+
+// ═══════════════════════════════════════════════════════════════
 // SCAN
 // ═══════════════════════════════════════════════════════════════
 async function runFullScan(opts){
   opts=opts||{};
-  if(!S.apiKey){
-    if(!opts.silent)alert('Enter your Odds API key in Settings, or load the sample slate / data/latest_scan.json.');
-    return;
+  const provider=activeProvider();
+  if(S.oddsProvider==='sharpapi' && !S.sharpKey && !opts.silent){
+    alert('SharpAPI needs a free key from sharpapi.io. Scanning Free ESPN Live Mode instead.');
   }
-  if(S.autoRefresh && S.creditsRemaining!=null && S.creditsRemaining<40 && opts.auto){
+  if(S.oddsProvider==='oddsapi' && !S.apiKey && !opts.silent){
+    alert('The Odds API needs a key. Scanning Free ESPN Live Mode instead.');
+  }
+  if(provider==='oddsapi' && S.autoRefresh && S.creditsRemaining!=null && S.creditsRemaining<40 && opts.auto){
     S.scanStatus='Auto-refresh paused: only '+S.creditsRemaining+' Odds API credits remaining.';
     render();return;
   }
-  S.scanning=true;S.edges=[];S.scanProgress=0;S.scanStatus='Scout: starting...';S.pipeline='scout';S.sampleMode=false;render();
+  if(provider==='sharpapi' && S.autoRefresh && S.creditsRemaining!=null && S.creditsRemaining<2 && opts.auto){
+    S.scanStatus='Auto-refresh paused: SharpAPI rate limit is nearly exhausted.';
+    render();return;
+  }
+  S.scanning=true;S.edges=[];S.scanProgress=0;S.scanStatus='Scout: starting '+providerLabel(provider)+'...';S.pipeline='scout';S.sampleMode=false;render();
   const sportKeys=scanSportKeys();
   S.pricedAt=nowIso();
   try{await scoutPublicData(sportKeys.filter(k=>ESPN_MAP[k]));}catch(e){S.injuryStatus='Public ESPN lookup failed — scan continues on odds only'}
   S.pipeline='analyst';
   let allEdges=[];
-  for(let si=0;si<sportKeys.length;si++){
-    const sportKey=sportKeys[si],sport=SPORTS_MAP[sportKey];
-    S.scanStatus='Analyst: pricing '+sport.name+' game markets...';
-    S.scanProgress=(si/sportKeys.length)*100;render();
-    try{
-      const oddsUrl='https://api.the-odds-api.com/v4/sports/'+sportKey+'/odds?apiKey='+encodeURIComponent(S.apiKey)+'&regions=us,eu&markets=h2h,spreads,totals&oddsFormat=american';
-      const games=await oddsGet(oddsUrl);
-      if(Array.isArray(games)){
-        games.forEach(game=>{
-          if(new Date(game.commence_time).getTime()<Date.now()-3*3600000)return;
-          const model=computeModelEdge(game.home_team,game.away_team,sportKey);
-          allEdges=allEdges.concat(buildGameEdges(game,sportKey,model));
-        });
+  let espnMeta=null;
+  try{
+    if(provider==='espn'){
+      espnMeta=await runEspnLiveScan(sportKeys);
+      allEdges=espnMeta.allEdges;
+    }else if(provider==='sharpapi'){
+      allEdges=await runSharpApiScan(sportKeys);
+    }else{
+      for(let si=0;si<sportKeys.length;si++){
+        const sportKey=sportKeys[si],sport=SPORTS_MAP[sportKey];
+        S.scanStatus='Analyst: pricing '+sport.name+' game markets...';
+        S.scanProgress=(si/sportKeys.length)*100;render();
+        try{
+          const oddsUrl='https://api.the-odds-api.com/v4/sports/'+sportKey+'/odds?apiKey='+encodeURIComponent(S.apiKey)+'&regions=us,eu&markets=h2h,spreads,totals&oddsFormat=american';
+          const games=await oddsGet(oddsUrl);
+          if(Array.isArray(games)){
+            games.forEach(game=>{
+              if(new Date(game.commence_time).getTime()<Date.now()-3*3600000)return;
+              const model=computeModelEdge(game.home_team,game.away_team,sportKey);
+              allEdges=allEdges.concat(buildGameEdges(game,sportKey,model));
+            });
+          }
+          if(S.scanMode==='deep' && sport.props && sport.props.length){
+            const eventsUrl='https://api.the-odds-api.com/v4/sports/'+sportKey+'/events?apiKey='+encodeURIComponent(S.apiKey);
+            const events=await oddsGet(eventsUrl);
+            const upcoming=(events||[]).filter(e=>new Date(e.commence_time).getTime()>Date.now()).slice(0,6);
+            for(let ei=0;ei<upcoming.length;ei++){
+              const event=upcoming[ei];
+              S.scanStatus='Deep scan props: '+sport.name+' '+event.away_team+' @ '+event.home_team;
+              render();
+              const propsUrl='https://api.the-odds-api.com/v4/sports/'+sportKey+'/events/'+event.id+'/odds?apiKey='+encodeURIComponent(S.apiKey)+'&regions=us&markets='+sport.props.join(',')+'&oddsFormat=american';
+              const propsData=await oddsGet(propsUrl);
+              if(propsData)allEdges=allEdges.concat(buildPropEdges(propsData,event,sportKey));
+              await new Promise(r=>setTimeout(r,250));
+            }
+          }
+        }catch(e){console.log('Sport error',e)}
       }
-      if(S.scanMode==='deep' && sport.props && sport.props.length){
-        const eventsUrl='https://api.the-odds-api.com/v4/sports/'+sportKey+'/events?apiKey='+encodeURIComponent(S.apiKey);
-        const events=await oddsGet(eventsUrl);
-        const upcoming=(events||[]).filter(e=>new Date(e.commence_time).getTime()>Date.now()).slice(0,6);
-        for(let ei=0;ei<upcoming.length;ei++){
-          const event=upcoming[ei];
-          S.scanStatus='Deep scan props: '+sport.name+' '+event.away_team+' @ '+event.home_team;
-          render();
-          const propsUrl='https://api.the-odds-api.com/v4/sports/'+sportKey+'/events/'+event.id+'/odds?apiKey='+encodeURIComponent(S.apiKey)+'&regions=us&markets='+sport.props.join(',')+'&oddsFormat=american';
-          const propsData=await oddsGet(propsUrl);
-          if(propsData)allEdges=allEdges.concat(buildPropEdges(propsData,event,sportKey));
-          await new Promise(r=>setTimeout(r,250));
-        }
-      }
-    }catch(e){console.log('Sport error',e)}
+    }
+  }catch(e){
+    S.scanning=false;
+    const cors=/Failed to fetch|NetworkError|CORS/i.test(String(e&&e.message||e));
+    S.scanStatus=(provider==='sharpapi'?'SharpAPI scan failed: ':'Scan failed: ')+(e.message||e)+(cors?' — browser CORS or network blocked the request. Free ESPN Live Mode still works without a key.':'');
+    if(provider!=='espn'){
+      try{
+        S.scanning=true;S.scanStatus+=' Falling back to Free ESPN Live Mode...';render();
+        espnMeta=await runEspnLiveScan(sportKeys.filter(k=>ESPN_MAP[k]));
+        allEdges=espnMeta.allEdges;
+      }catch(e2){}
+    }
   }
   S.pipeline='skeptic';
   S.scanStatus='Skeptic: arguing against every flagged edge...';render();
@@ -727,9 +953,15 @@ async function runFullScan(opts){
   allEdges.sort((a,b)=>b.ev-a.ev);
   S.edges=allEdges;S.scanning=false;S.scanProgress=100;S.pipeline='ready';
   const keep=allEdges.filter(e=>e.verdict==='KEEP').length;
-  S.pricingNote=allEdges.some(e=>e.pricingSource==='sharp')?'Sharp-book no-vig when Pinnacle/sharp prices are present, otherwise de-vigged multi-book median':'De-vigged multi-book median (no sharp book in this pull)';
-  S.scanStatus='Found '+allEdges.length+' edges · '+keep+' KEEP after Skeptic Pass'+(S.creditsRemaining!=null?' · '+S.creditsRemaining+' credits left':'');
-  S.snapshotMeta={generatedAt:S.pricedAt,source:'live-scan'};
+  if(provider==='espn' || (espnMeta && allEdges.some(e=>e.pricingSource==='espn-free'))){
+    S.pricingNote='ESPN Free · DraftKings vs Model'+(espnMeta?' · '+espnMeta.gamesSeen+' live/upcoming games':'');
+  }else if(provider==='sharpapi'){
+    S.pricingNote='SharpAPI multi-book consensus (free tier is DraftKings + FanDuel, ~60s delay)';
+  }else{
+    S.pricingNote=allEdges.some(e=>e.pricingSource==='sharp')?'Sharp-book no-vig when Pinnacle/sharp prices are present, otherwise de-vigged multi-book median':'De-vigged multi-book median (no sharp book in this pull)';
+  }
+  S.scanStatus='Found '+allEdges.length+' edges · '+keep+' KEEP after Skeptic Pass · '+providerLabel(provider)+(S.creditsRemaining!=null && provider!=='espn'?' · '+S.creditsRemaining+' remaining':'');
+  S.snapshotMeta={generatedAt:S.pricedAt,source:provider==='espn'?'espn-free-scan':'live-scan'};
   save();render();
 }
 
@@ -813,7 +1045,7 @@ function scheduleAutoRefresh(){
       S.scanStatus='Auto-refresh paused to protect remaining Odds API credits.';
       render();return;
     }
-    if(S.apiKey)runFullScan({auto:true,silent:true});
+    runFullScan({auto:true,silent:true});
   },ms);
 }
 
@@ -880,7 +1112,7 @@ function logPlay(idx){
     date:new Date().toLocaleDateString(),status:'pending',hit:null,payout:0,source:edge.source||'cross-book',
     verdict:edge.verdict,sportKey:edge.sportKey,homeTeam:edge.homeTeam,awayTeam:edge.awayTeam,
     commenceTime:edge.commenceTime,marketKey:edge.marketKey,outcomeName:edge.outcomeName,eventId:edge.eventId,
-    closingOdds:null,clvCents:null,clvPct:null
+    pricingSource:edge.pricingSource,closingOdds:null,clvCents:null,clvPct:null
   });
   save();S.tab='track';render();
 }
@@ -948,36 +1180,80 @@ function findClosingPrice(game,bet){
   const p=median(all.map(americanToProb));
   return p!=null?probToAmerican(p):null;
 }
+function espnClosingPrice(game,bet){
+  const odds=extractEspnDkOdds(game.odds);
+  if(!odds)return null;
+  if(bet.marketKey==='h2h'||bet.dir==='ML'||bet.stat==='Moneyline'){
+    if(namesMatch(bet.player,game.home)||namesMatch(bet.outcomeName,game.home))return odds.homeML;
+    if(namesMatch(bet.player,game.away)||namesMatch(bet.outcomeName,game.away))return odds.awayML;
+  }
+  if(bet.marketKey==='spreads'||bet.stat==='Spread'){
+    if(namesMatch(bet.player,game.home)||namesMatch(bet.outcomeName,game.home))return odds.homeSpreadOdds;
+    if(namesMatch(bet.player,game.away)||namesMatch(bet.outcomeName,game.away))return odds.awaySpreadOdds;
+  }
+  if(bet.marketKey==='totals'||bet.stat==='Total'){
+    if(bet.dir==='OVER'||bet.outcomeName==='Over')return odds.overOdds;
+    if(bet.dir==='UNDER'||bet.outcomeName==='Under')return odds.underOdds;
+  }
+  return null;
+}
 async function captureClosingLines(){
   const pending=S.results.filter(r=>r.type!=='parlay');
   if(!pending.length){alert('No logged bets to update');return}
-  if(!S.apiKey){
-    // sample/offline path: if a bet already has sampleClosing, apply it
-    let n=0;
-    pending.forEach(r=>{
-      if(r.sampleClosing!=null){setClosingOdds(r.id,r.sampleClosing,true);n++}
-    });
-    save();render();
-    alert(n?('Applied sample closing lines to '+n+' bets. Add an Odds API key to capture live closes.'):'Add your Odds API key to capture live closing lines, or enter a close manually.');
-    return;
-  }
-  S.scanStatus='Capturing closing lines...';render();
-  const sports=[...new Set(pending.map(r=>r.sportKey).filter(Boolean))];
-  const cache={};
-  for(const sportKey of sports){
-    const url='https://api.the-odds-api.com/v4/sports/'+sportKey+'/odds?apiKey='+encodeURIComponent(S.apiKey)+'&regions=us,eu&markets=h2h,spreads,totals&oddsFormat=american';
-    cache[sportKey]=await oddsGet(url)||[];
-  }
+  const provider=activeProvider();
+  S.scanStatus='Capturing closing lines via '+providerLabel(provider)+'...';render();
   let updated=0;
-  pending.forEach(r=>{
-    const games=cache[r.sportKey]||[];
-    const game=games.find(g=> (r.eventId && g.id===r.eventId) || (namesMatch(g.home_team,r.homeTeam)&&namesMatch(g.away_team,r.awayTeam)) || (r.event && namesMatch(g.home_team+' '+g.away_team, r.event.replace(' vs ',' '))));
-    if(!game)return;
-    const price=findClosingPrice(game,r);
-    if(price!=null){setClosingOdds(r.id,price,true);updated++}
-  });
+  if(provider==='espn' || pending.some(r=>r.source==='espn-free'||r.pricingSource==='espn-free')){
+    const sports=[...new Set(pending.map(r=>r.sportKey).filter(k=>ESPN_MAP[k]))];
+    const boards={};
+    for(const sportKey of sports)boards[sportKey]=await fetchScoreboard(sportKey);
+    pending.forEach(r=>{
+      const games=boards[r.sportKey]||[];
+      const game=games.find(g=>(r.eventId&&String(g.id)===String(r.eventId))||(namesMatch(g.home,r.homeTeam)&&namesMatch(g.away,r.awayTeam)));
+      if(!game)return;
+      const price=espnClosingPrice(game,r);
+      if(price!=null){setClosingOdds(r.id,price,true);updated++}
+    });
+  }else if(provider==='oddsapi' && S.apiKey){
+    const sports=[...new Set(pending.map(r=>r.sportKey).filter(Boolean))];
+    const cache={};
+    for(const sportKey of sports){
+      const url='https://api.the-odds-api.com/v4/sports/'+sportKey+'/odds?apiKey='+encodeURIComponent(S.apiKey)+'&regions=us,eu&markets=h2h,spreads,totals&oddsFormat=american';
+      cache[sportKey]=await oddsGet(url)||[];
+    }
+    pending.forEach(r=>{
+      const games=cache[r.sportKey]||[];
+      const game=games.find(g=> (r.eventId && g.id===r.eventId) || (namesMatch(g.home_team,r.homeTeam)&&namesMatch(g.away_team,r.awayTeam)) || (r.event && namesMatch(g.home_team+' '+g.away_team, r.event.replace(' vs ',' '))));
+      if(!game)return;
+      const price=findClosingPrice(game,r);
+      if(price!=null){setClosingOdds(r.id,price,true);updated++}
+    });
+  }else if(provider==='sharpapi' && S.sharpKey){
+    try{
+      const sports=[...new Set(pending.map(r=>r.sportKey).filter(k=>SHARP_LEAGUE[k]))];
+      const cache={};
+      for(const sportKey of sports){
+        const data=await sharpGet('/odds?league='+encodeURIComponent(SHARP_LEAGUE[sportKey])+'&market=main&period=full_game&limit=200');
+        cache[sportKey]=sharpRowsToGames(data.data||[]);
+        await new Promise(r=>setTimeout(r,5200));
+      }
+      pending.forEach(r=>{
+        const games=cache[r.sportKey]||[];
+        const game=games.find(g=> (r.eventId && g.id===r.eventId) || (namesMatch(g.home_team,r.homeTeam)&&namesMatch(g.away_team,r.awayTeam)));
+        if(!game)return;
+        const price=findClosingPrice(game,r);
+        if(price!=null){setClosingOdds(r.id,price,true);updated++}
+      });
+    }catch(e){
+      alert('SharpAPI closing-line capture failed: '+(e.message||e)+'. You can still enter a close manually.');
+    }
+  }else{
+    pending.forEach(r=>{
+      if(r.sampleClosing!=null){setClosingOdds(r.id,r.sampleClosing,true);updated++}
+    });
+  }
   save();
-  S.scanStatus='Captured closing lines for '+updated+' bets'+(S.creditsRemaining!=null?' · '+S.creditsRemaining+' credits left':'');
+  S.scanStatus='Captured closing lines for '+updated+' bets';
   render();
 }
 function graderStats(){
@@ -1018,10 +1294,22 @@ function toggleSport(key){
 // ═══════════════════════════════════════════════════════════════
 function verdictClass(v){return v==='DROP'?'v-drop':v==='RECHECK'?'v-recheck':'v-keep'}
 function sourceClass(edge){
+  if(edge.pricingSource==='espn-free'||edge.source==='espn-free')return 'src-model';
   if(edge.pricingSource==='sharp'||edge.source==='sharp')return 'src-sharp';
   if(edge.source==='both')return 'src-both';
   if(edge.source==='model')return 'src-model';
   return 'src-cross';
+}
+function activeProvider(){
+  if(S.oddsProvider==='sharpapi' && S.sharpKey)return 'sharpapi';
+  if(S.oddsProvider==='oddsapi' && S.apiKey)return 'oddsapi';
+  return 'espn';
+}
+function providerLabel(p){
+  p=p||activeProvider();
+  if(p==='sharpapi')return 'SharpAPI multi-book';
+  if(p==='oddsapi')return 'The Odds API';
+  return 'Free ESPN Live';
 }
 function sourceLabel(edge){
   if(edge.pricingLabel)return edge.pricingLabel;
@@ -1057,11 +1345,10 @@ function render(){
 
   if(S.tab==='scan'){
     h+='<div class="banner info">Research, filtering, slip building, and grading only. This app never places bets.</div>';
-    if(S.sampleMode)h+='<div class="banner sample">Showing sample / snapshot data. Add your Odds API key and tap Scan Now for live prices.</div>';
-    if(!S.apiKey){
-      h+='<div class="setup"><div class="setup-t">API key optional for sample review</div>';
-      h+='<p class="note">Paste a key from <strong style="color:var(--g)">the-odds-api.com</strong> in SET to scan live. You can still load the sample slate or <code>data/latest_scan.json</code> without a key.</p>';
-      h+='<div class="btn-row"><button class="sm-btn" onclick="loadSnapshot()">LOAD SNAPSHOT</button><button class="sm-btn" onclick="location.href=\'data/latest_scan.json\'">OPEN SAMPLE JSON</button></div></div>';
+    if(S.sampleMode)h+='<div class="banner sample">Showing sample / snapshot data. Tap Scan Now for a live Free ESPN pull — no API key required.</div>';
+    h+='<div class="banner info">Free ESPN Live Mode is active out of the box. SCAN NOW pulls live DraftKings lines and ESPN model prices with no API key. Optional SharpAPI or Odds API multi-book upgrades are in SET.</div>';
+    if(S.oddsProvider!=='espn' && activeProvider()==='espn'){
+      h+='<div class="banner warn">'+esc(providerLabel(S.oddsProvider))+' is selected, but no key is saved. SCAN NOW will use Free ESPN Live Mode until a key is added in SET.</div>';
     }
     h+='<div class="row r2"><div class="box"><label class="lbl">BANKROLL</label><div style="display:flex;align-items:baseline;gap:3px"><span style="color:var(--g);font-size:12px;font-weight:700">$</span><input id="bankrollInput" type="number" style="background:none;border:none;color:#fff;font-size:20px;font-weight:800;font-family:var(--mono);width:100%" value="'+S.bankroll+'" onblur="S.bankroll=+this.value;save()"></div></div>';
     h+='<div class="box"><label class="lbl">KELLY FRACTION</label><div style="display:flex;align-items:center;gap:6px"><input type="range" min="0.1" max="0.5" step="0.05" value="'+S.kellyMult+'" onchange="S.kellyMult=+this.value;save();render()" style="flex:1;accent-color:var(--g)"><span style="color:var(--gold);font-weight:800;font-size:15px;font-family:var(--mono)">'+Math.round(S.kellyMult*100)+'%</span></div></div></div>';
@@ -1079,7 +1366,7 @@ function render(){
     h+='<div class="btn-row"><button class="sm-btn" onclick="loadSnapshot()">LOAD LATEST SNAPSHOT</button><button class="sm-btn" onclick="S.scanMode=S.scanMode===\'deep\'?\'quick\':\'deep\';save();render()">'+(S.scanMode==='deep'?'DEEP SCAN: ON':'DEEP SCAN: OFF')+'</button></div>';
     h+='<button class="sm-btn" style="width:100%;margin-top:8px" onclick="refreshPublicScout()">REFRESH INJURY / NEWS CHECKS</button>';
 
-    h+='<div class="toggle"><div><div class="lbl" style="margin:0">AUTO-REFRESH</div><div class="note">Uses Odds API credits. Pauses if fewer than 40 remain. Est. '+estimateScanCredits()+' credits / scan.</div></div>';
+    h+='<div class="toggle"><div><div class="lbl" style="margin:0">AUTO-REFRESH</div><div class="note">'+(activeProvider()==='espn'?'Free ESPN Live Mode uses no paid credits.':activeProvider()==='sharpapi'?'SharpAPI free tier allows 12 requests/min.':'Uses Odds API credits. Pauses if fewer than 40 remain. Est. '+estimateScanCredits()+' credits / scan.')+'</div></div>';
     h+='<div class="switch'+(S.autoRefresh?' on':'')+'" onclick="S.autoRefresh=!S.autoRefresh;save();scheduleAutoRefresh();render()"><i></i></div></div>';
     if(S.autoRefresh){
       h+='<div style="display:flex;gap:4px;margin-bottom:10px">';
@@ -1122,7 +1409,7 @@ function render(){
       });
       h+='</div>';
       h+='<div style="display:flex;gap:4px;margin:0 0 10px;flex-wrap:wrap">';
-      [['ALL','All sources'],['sharp','Sharp'],['cross-book','Cross-book'],['both','Market + model'],['model','Model']].forEach(([k,l])=>{
+      [['ALL','All sources'],['espn-free','ESPN Free'],['sharp','Sharp'],['cross-book','Cross-book'],['both','Market + model'],['model','Model']].forEach(([k,l])=>{
         const cnt=k==='ALL'?S.edges.length:S.edges.filter(e=>e.source===k||e.pricingSource===k).length;
         if(cnt||k==='ALL')h+='<button class="chip'+(S.filterSource===k?' on':'')+'" onclick="S.filterSource=\''+k+'\';render()">'+l+' ('+cnt+')</button>';
       });
@@ -1304,10 +1591,24 @@ function render(){
 
   if(S.tab==='set'){
     h+='<div style="font-size:18px;font-weight:700;margin-bottom:14px;font-family:var(--mono)">Settings</div>';
-    h+='<div class="setup"><div class="setup-t">The Odds API Key</div>';
-    h+='<p class="note" style="margin-bottom:8px">Stored only in this browser. Never committed to the repo.</p>';
-    h+='<input class="inp" type="password" id="apiKeyInput" placeholder="Paste your API key here" value="'+esc(S.apiKey)+'">';
-    h+='<button class="sm-btn" style="width:100%;margin-top:8px;color:var(--g);border-color:rgba(0,255,170,.12)" onclick="S.apiKey=document.getElementById(\'apiKeyInput\').value.trim();save();render()">SAVE KEY</button></div>';
+    h+='<div class="setup"><div class="setup-t">Odds Provider</div>';
+    h+='<p class="note" style="margin-bottom:8px">Free ESPN Live Mode needs no key. SharpAPI and The Odds API keys stay in this browser only.</p>';
+    h+='<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">';
+    [['espn','Free ESPN Live (No Key)'],['sharpapi','SharpAPI (Free Multi-Book)'],['oddsapi','The Odds API']].forEach(([k,l])=>{
+      h+='<button class="chip'+(S.oddsProvider===k?' on':'')+'" onclick="S.oddsProvider=\''+k+'\';save();render()">'+l+'</button>';
+    });
+    h+='</div>';
+    h+='<div class="note">Active scan path: <strong style="color:var(--g)">'+esc(providerLabel())+'</strong></div></div>';
+
+    h+='<div class="setup"><div class="setup-t">SharpAPI Key (optional)</div>';
+    h+='<p class="note" style="margin-bottom:8px">Free key from <a href="https://sharpapi.io/sign-up" target="_blank" rel="noopener">sharpapi.io</a>. Uses <code>X-API-Key</code> against <code>https://api.sharpapi.io/api/v1/odds</code>. Free tier: DraftKings + FanDuel, 12 req/min, ~60s delay.</p>';
+    h+='<input class="inp" type="password" id="sharpKeyInput" placeholder="sk_live_..." value="'+esc(S.sharpKey)+'">';
+    h+='<button class="sm-btn" style="width:100%;margin-top:8px;color:var(--g);border-color:rgba(0,255,170,.12)" onclick="S.sharpKey=document.getElementById(\'sharpKeyInput\').value.trim();if(S.sharpKey)S.oddsProvider=\'sharpapi\';save();render()">SAVE SHARPAPI KEY</button></div>';
+
+    h+='<div class="setup"><div class="setup-t">The Odds API Key (optional)</div>';
+    h+='<p class="note" style="margin-bottom:8px">Optional multi-book + Pinnacle consensus from the-odds-api.com. Not required for live ESPN scans.</p>';
+    h+='<input class="inp" type="password" id="apiKeyInput" placeholder="Paste your Odds API key here" value="'+esc(S.apiKey)+'">';
+    h+='<button class="sm-btn" style="width:100%;margin-top:8px;color:var(--g);border-color:rgba(0,255,170,.12)" onclick="S.apiKey=document.getElementById(\'apiKeyInput\').value.trim();if(S.apiKey)S.oddsProvider=\'oddsapi\';save();render()">SAVE ODDS API KEY</button></div>';
 
     h+='<div class="setup"><div class="setup-t">Scanner Config</div>';
     h+='<div class="row r2"><div><label class="lbl">BANKROLL ($)</label><input class="inp" type="number" value="'+S.bankroll+'" onblur="S.bankroll=+this.value;save()"></div>';
