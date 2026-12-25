@@ -1,0 +1,575 @@
+{
+  "version": 5,
+  "generatedAt": "2026-12-25T21:40:00Z",
+  "source": "sample",
+  "sampleMode": true,
+  "pricingNote": "Sample slate: Pinnacle no-vig when present, otherwise de-vigged multi-book median",
+  "edges": [
+    {
+      "grade": {
+        "l": "C",
+        "c": "#f97316",
+        "bg": "249,115,22"
+      },
+      "kelly": 0.62,
+      "wager": 0.62,
+      "pricedAt": "2026-12-25T21:40:00Z",
+      "sampleMode": true,
+      "bookCount": 4,
+      "player": "Los Angeles Rams",
+      "sport": "NFL",
+      "sportEmoji": "\ud83c\udfc8",
+      "sportColor": "#4ecdc4",
+      "sportKey": "americanfootball_nfl",
+      "stat": "Moneyline",
+      "marketKey": "h2h",
+      "outcomeName": "Los Angeles Rams",
+      "line": "",
+      "direction": "ML",
+      "fairProb": 0.468,
+      "marketFair": 0.461,
+      "modelProb": 0.455,
+      "bookProb": 0.4545,
+      "bestBook": "DraftKings",
+      "bestPrice": 120,
+      "ev": 0.0296,
+      "source": "sharp",
+      "pricingSource": "sharp",
+      "pricingLabel": "Pinnacle no-vig",
+      "sharpConfirmed": true,
+      "allBooks": [
+        {
+          "name": "Pinnacle",
+          "price": 112
+        },
+        {
+          "name": "DraftKings",
+          "price": 120
+        },
+        {
+          "name": "FanDuel",
+          "price": 114
+        },
+        {
+          "name": "BetMGM",
+          "price": 115
+        }
+      ],
+      "event": "Los Angeles Rams vs Seattle Seahawks",
+      "homeTeam": "Seattle Seahawks",
+      "awayTeam": "Los Angeles Rams",
+      "eventId": "sample-nfl-1",
+      "commenceTime": "2026-12-26T01:15:00Z",
+      "time": "12/25/2026, 8:15:00 PM",
+      "injuries": [
+        {
+          "team": "Los Angeles Rams",
+          "player": "Omar Speights",
+          "status": "Out",
+          "comment": "Ruled out vs Seattle"
+        },
+        {
+          "team": "Seattle Seahawks",
+          "player": "Zach Charbonnet",
+          "status": "Out",
+          "comment": "Ruled out vs Rams"
+        }
+      ],
+      "homeRating": 4.1,
+      "awayRating": 3.2,
+      "ratingSource": "espn-standings"
+    },
+    {
+      "grade": {
+        "l": "C",
+        "c": "#f97316",
+        "bg": "249,115,22"
+      },
+      "kelly": 1.12,
+      "wager": 1.12,
+      "pricedAt": "2026-12-25T21:40:00Z",
+      "sampleMode": true,
+      "bookCount": 3,
+      "player": "Philadelphia 76ers",
+      "sport": "NBA",
+      "sportEmoji": "\ud83c\udfc0",
+      "sportColor": "#ff6b35",
+      "sportKey": "basketball_nba",
+      "stat": "Spread",
+      "marketKey": "spreads",
+      "outcomeName": "Philadelphia 76ers",
+      "line": "",
+      "direction": "+4.5",
+      "fairProb": 0.534,
+      "marketFair": 0.521,
+      "modelProb": 0.612,
+      "bookProb": 0.5122,
+      "bestBook": "FanDuel",
+      "bestPrice": -105,
+      "ev": 0.0426,
+      "source": "both",
+      "pricingSource": "consensus",
+      "pricingLabel": "De-vigged multi-book median",
+      "sharpConfirmed": false,
+      "allBooks": [
+        {
+          "name": "FanDuel",
+          "price": -105
+        },
+        {
+          "name": "DraftKings",
+          "price": -110
+        },
+        {
+          "name": "BetMGM",
+          "price": -108
+        }
+      ],
+      "event": "Philadelphia 76ers vs Los Angeles Lakers",
+      "homeTeam": "Los Angeles Lakers",
+      "awayTeam": "Philadelphia 76ers",
+      "eventId": "sample-nba-1",
+      "commenceTime": "2026-12-25T22:00:00Z",
+      "time": "12/25/2026, 5:00:00 PM",
+      "injuries": [
+        {
+          "team": "Los Angeles Lakers",
+          "player": "Sample Wing",
+          "status": "Questionable",
+          "comment": "Game-time decision"
+        }
+      ],
+      "homeRating": -1.2,
+      "awayRating": 1.8,
+      "ratingSource": "espn-standings"
+    },
+    {
+      "grade": {
+        "l": "A+",
+        "c": "#00ffaa",
+        "bg": "18,255,170"
+      },
+      "kelly": 4.28,
+      "wager": 4.28,
+      "pricedAt": "2026-12-25T21:40:00Z",
+      "sampleMode": true,
+      "bookCount": 3,
+      "player": "Stale Dog",
+      "sport": "NFL",
+      "sportEmoji": "\ud83c\udfc8",
+      "sportColor": "#4ecdc4",
+      "sportKey": "americanfootball_nfl",
+      "stat": "Moneyline",
+      "marketKey": "h2h",
+      "outcomeName": "Cincinnati Bengals",
+      "line": "",
+      "direction": "ML",
+      "fairProb": 0.49,
+      "marketFair": 0.49,
+      "bookProb": 0.3846,
+      "bestBook": "Bovada",
+      "bestPrice": 160,
+      "ev": 0.274,
+      "source": "cross-book",
+      "pricingSource": "consensus",
+      "pricingLabel": "De-vigged multi-book median",
+      "sharpConfirmed": false,
+      "allBooks": [
+        {
+          "name": "Bovada",
+          "price": 160
+        },
+        {
+          "name": "DraftKings",
+          "price": 125
+        },
+        {
+          "name": "FanDuel",
+          "price": 122
+        }
+      ],
+      "event": "Cincinnati Bengals vs Indianapolis Colts",
+      "homeTeam": "Indianapolis Colts",
+      "awayTeam": "Cincinnati Bengals",
+      "eventId": "sample-nfl-2",
+      "commenceTime": "2026-12-26T21:30:00Z",
+      "time": "12/26/2026, 4:30:00 PM",
+      "injuries": []
+    },
+    {
+      "grade": {
+        "l": "C",
+        "c": "#f97316",
+        "bg": "249,115,22"
+      },
+      "kelly": 1.16,
+      "wager": 1.16,
+      "pricedAt": "2026-12-25T21:40:00Z",
+      "sampleMode": true,
+      "bookCount": 4,
+      "player": "Tampa Bay Lightning",
+      "sport": "NHL",
+      "sportEmoji": "\ud83c\udfd2",
+      "sportColor": "#457b9d",
+      "sportKey": "icehockey_nhl",
+      "stat": "Total",
+      "marketKey": "totals",
+      "outcomeName": "Over",
+      "line": 6.5,
+      "direction": "OVER",
+      "fairProb": 0.528,
+      "marketFair": 0.528,
+      "bookProb": 0.505,
+      "bestBook": "BetMGM",
+      "bestPrice": -102,
+      "ev": 0.0455,
+      "source": "cross-book",
+      "pricingSource": "consensus",
+      "pricingLabel": "De-vigged multi-book median",
+      "sharpConfirmed": false,
+      "allBooks": [
+        {
+          "name": "BetMGM",
+          "price": -102
+        },
+        {
+          "name": "DraftKings",
+          "price": -110
+        },
+        {
+          "name": "FanDuel",
+          "price": -108
+        },
+        {
+          "name": "Pinnacle",
+          "price": -107
+        }
+      ],
+      "event": "Tampa Bay Lightning vs Florida Panthers",
+      "homeTeam": "Florida Panthers",
+      "awayTeam": "Tampa Bay Lightning",
+      "eventId": "sample-nhl-1",
+      "commenceTime": "2026-12-26T23:00:00Z",
+      "time": "12/26/2026, 6:00:00 PM",
+      "injuries": []
+    },
+    {
+      "grade": {
+        "l": "C",
+        "c": "#f97316",
+        "bg": "249,115,22"
+      },
+      "kelly": 1.14,
+      "wager": 1.14,
+      "pricedAt": "2026-12-25T21:40:00Z",
+      "sampleMode": true,
+      "bookCount": 2,
+      "player": "Virginia Cavaliers",
+      "sport": "NCAAF",
+      "sportEmoji": "\ud83c\udfc8",
+      "sportColor": "#66bb6a",
+      "sportKey": "americanfootball_ncaaf",
+      "stat": "Spread",
+      "marketKey": "spreads",
+      "outcomeName": "Virginia Cavaliers",
+      "line": "",
+      "direction": "+3",
+      "fairProb": 0.518,
+      "marketFair": 0.512,
+      "modelProb": 0.5,
+      "bookProb": 0.495,
+      "bestBook": "Caesars",
+      "bestPrice": 102,
+      "ev": 0.0465,
+      "source": "cross-book",
+      "pricingSource": "consensus",
+      "pricingLabel": "De-vigged multi-book median",
+      "sharpConfirmed": false,
+      "allBooks": [
+        {
+          "name": "Caesars",
+          "price": 102
+        },
+        {
+          "name": "DraftKings",
+          "price": -105
+        }
+      ],
+      "event": "Virginia Cavaliers vs Northwestern Wildcats",
+      "homeTeam": "Northwestern Wildcats",
+      "awayTeam": "Virginia Cavaliers",
+      "eventId": "sample-ncaaf-1",
+      "commenceTime": "2026-12-26T19:30:00Z",
+      "time": "12/26/2026, 2:30:00 PM",
+      "injuries": [
+        {
+          "team": "Virginia Cavaliers",
+          "player": "Sample QB",
+          "status": "Questionable",
+          "comment": "Bowl week listing"
+        }
+      ]
+    },
+    {
+      "grade": {
+        "l": "B",
+        "c": "#eab308",
+        "bg": "234,179,8"
+      },
+      "kelly": 3.79,
+      "wager": 3.79,
+      "pricedAt": "2026-12-25T21:40:00Z",
+      "sampleMode": true,
+      "bookCount": 4,
+      "player": "Duquesne Dukes",
+      "sport": "NCAAB",
+      "sportEmoji": "\ud83c\udfc0",
+      "sportColor": "#ff9e44",
+      "sportKey": "basketball_ncaab",
+      "stat": "Moneyline",
+      "marketKey": "h2h",
+      "outcomeName": "Duquesne Dukes",
+      "line": "",
+      "direction": "ML",
+      "fairProb": 0.78,
+      "marketFair": 0.78,
+      "bookProb": 0.7407,
+      "bestBook": "FanDuel",
+      "bestPrice": -286,
+      "ev": 0.053,
+      "source": "sharp",
+      "pricingSource": "sharp",
+      "pricingLabel": "Pinnacle no-vig",
+      "sharpConfirmed": true,
+      "allBooks": [
+        {
+          "name": "Pinnacle",
+          "price": -310
+        },
+        {
+          "name": "FanDuel",
+          "price": -286
+        },
+        {
+          "name": "DraftKings",
+          "price": -300
+        },
+        {
+          "name": "BetMGM",
+          "price": -305
+        }
+      ],
+      "event": "Cleary University Cougars vs Duquesne Dukes",
+      "homeTeam": "Duquesne Dukes",
+      "awayTeam": "Cleary University Cougars",
+      "eventId": "sample-ncaab-1",
+      "commenceTime": "2026-12-27T19:00:00Z",
+      "time": "12/27/2026, 2:00:00 PM",
+      "injuries": []
+    },
+    {
+      "grade": {
+        "l": "B",
+        "c": "#eab308",
+        "bg": "234,179,8"
+      },
+      "kelly": 1.57,
+      "wager": 1.57,
+      "pricedAt": "2026-12-25T21:40:00Z",
+      "sampleMode": true,
+      "bookCount": 3,
+      "player": "Zach Charbonnet",
+      "sport": "NFL",
+      "sportEmoji": "\ud83c\udfc8",
+      "sportColor": "#4ecdc4",
+      "sportKey": "americanfootball_nfl",
+      "stat": "Rush Yds",
+      "marketKey": "player_rush_yds",
+      "outcomeName": "OVER",
+      "line": 54.5,
+      "direction": "OVER",
+      "fairProb": 0.52,
+      "marketFair": 0.52,
+      "bookProb": 0.4878,
+      "bestBook": "DraftKings",
+      "bestPrice": 105,
+      "ev": 0.066,
+      "source": "cross-book",
+      "pricingSource": "consensus",
+      "pricingLabel": "De-vigged multi-book median",
+      "sharpConfirmed": false,
+      "allBooks": [
+        {
+          "name": "DraftKings",
+          "price": 105
+        },
+        {
+          "name": "FanDuel",
+          "price": -110
+        },
+        {
+          "name": "BetMGM",
+          "price": -108
+        }
+      ],
+      "event": "Los Angeles Rams vs Seattle Seahawks",
+      "homeTeam": "Seattle Seahawks",
+      "awayTeam": "Los Angeles Rams",
+      "eventId": "sample-nfl-1",
+      "commenceTime": "2026-12-26T01:15:00Z",
+      "time": "12/25/2026, 8:15:00 PM",
+      "injuries": [
+        {
+          "team": "Seattle Seahawks",
+          "player": "Zach Charbonnet",
+          "status": "Out",
+          "comment": "Ruled out vs the Rams"
+        }
+      ]
+    },
+    {
+      "grade": {
+        "l": "C",
+        "c": "#f97316",
+        "bg": "249,115,22"
+      },
+      "kelly": 1.11,
+      "wager": 1.11,
+      "pricedAt": "2026-12-25T21:40:00Z",
+      "sampleMode": true,
+      "bookCount": 3,
+      "player": "New York Yankees",
+      "sport": "MLB",
+      "sportEmoji": "\u26be",
+      "sportColor": "#e63946",
+      "sportKey": "baseball_mlb",
+      "stat": "Moneyline",
+      "marketKey": "h2h",
+      "outcomeName": "New York Yankees",
+      "line": "",
+      "direction": "ML",
+      "fairProb": 0.545,
+      "marketFair": 0.545,
+      "bookProb": 0.5238,
+      "bestBook": "BetMGM",
+      "bestPrice": -110,
+      "ev": 0.0405,
+      "source": "both",
+      "pricingSource": "consensus",
+      "pricingLabel": "De-vigged multi-book median",
+      "sharpConfirmed": false,
+      "allBooks": [
+        {
+          "name": "BetMGM",
+          "price": -110
+        },
+        {
+          "name": "DraftKings",
+          "price": -118
+        },
+        {
+          "name": "FanDuel",
+          "price": -115
+        }
+      ],
+      "event": "New York Yankees vs Toronto Blue Jays",
+      "homeTeam": "Toronto Blue Jays",
+      "awayTeam": "New York Yankees",
+      "eventId": "sample-mlb-1",
+      "commenceTime": "2027-02-19T18:07:00Z",
+      "time": "2/19/2027, 1:07:00 PM",
+      "injuries": []
+    }
+  ],
+  "matchups": [
+    {
+      "id": "sample-nfl-1",
+      "sportKey": "americanfootball_nfl",
+      "sport": "NFL",
+      "sportEmoji": "\ud83c\udfc8",
+      "home": "Seattle Seahawks",
+      "away": "Los Angeles Rams",
+      "name": "Los Angeles Rams at Seattle Seahawks",
+      "date": "2026-12-26T01:15:00Z",
+      "status": "Scheduled",
+      "notes": [],
+      "injuries": [
+        {
+          "team": "Los Angeles Rams",
+          "player": "Omar Speights",
+          "status": "Out",
+          "comment": "Ruled out vs Seattle"
+        },
+        {
+          "team": "Seattle Seahawks",
+          "player": "Zach Charbonnet",
+          "status": "Out",
+          "comment": "Ruled out vs Rams"
+        }
+      ],
+      "news": [
+        {
+          "headline": "Rams-Seahawks injury report: Speights and Charbonnet out"
+        }
+      ]
+    },
+    {
+      "id": "sample-nba-1",
+      "sportKey": "basketball_nba",
+      "sport": "NBA",
+      "sportEmoji": "\ud83c\udfc0",
+      "home": "Los Angeles Lakers",
+      "away": "Philadelphia 76ers",
+      "name": "Philadelphia 76ers at Los Angeles Lakers",
+      "date": "2026-12-25T22:00:00Z",
+      "status": "Scheduled",
+      "notes": [],
+      "injuries": [
+        {
+          "team": "Los Angeles Lakers",
+          "player": "Sample Wing",
+          "status": "Questionable",
+          "comment": "Game-time decision"
+        }
+      ],
+      "news": []
+    },
+    {
+      "id": "sample-ncaaf-1",
+      "sportKey": "americanfootball_ncaaf",
+      "sport": "NCAAF",
+      "sportEmoji": "\ud83c\udfc8",
+      "home": "Northwestern Wildcats",
+      "away": "Virginia Cavaliers",
+      "name": "Virginia Cavaliers at Northwestern Wildcats",
+      "date": "2026-12-26T19:30:00Z",
+      "status": "Scheduled",
+      "notes": [
+        "Bad Boy Mowers Pinstripe Bowl"
+      ],
+      "injuries": [
+        {
+          "team": "Virginia Cavaliers",
+          "player": "Sample QB",
+          "status": "Questionable",
+          "comment": "Bowl week listing"
+        }
+      ],
+      "news": []
+    },
+    {
+      "id": "sample-nhl-1",
+      "sportKey": "icehockey_nhl",
+      "sport": "NHL",
+      "sportEmoji": "\ud83c\udfd2",
+      "home": "Florida Panthers",
+      "away": "Tampa Bay Lightning",
+      "name": "Tampa Bay Lightning at Florida Panthers",
+      "date": "2026-12-26T23:00:00Z",
+      "status": "Scheduled",
+      "notes": [],
+      "injuries": [],
+      "news": []
+    }
+  ]
+}
