@@ -15,6 +15,8 @@ Live site: https://jenak5.github.io/ev_scanner/
 - Runs a Skeptic Pass on every flagged +EV pick: **KEEP**, **RECHECK**, or **DROP**, with 1–3 plain-English risk flags.
 - Builds singles and parlays with Kelly stake sizing.
 - Grades logged bets with W/L, ROI, and closing-line value (CLV % and implied-probability cents).
+- **Leak-Finder** on the Grade tab buckets graded picks by league, home/away, favorite/underdog, market, Skeptic verdict, and edge band. Each bucket shows N, W-L, ROI/units, average edge/CLV, and Actionable Leak / Watch / Working. Alerts stay conservative until 12 graded straight bets.
+- **Steam Guard ("Unless")** in the Skeptic Pass stores opening / earliest-seen prices in localStorage and uses ESPN open/close when present. Default trigger is 5¢ implied or 2.0 spread/total points against the bettor (configurable in SET). Plays with no movement history are not auto-dropped.
 - Supports manual Scan Now, optional auto-refresh with credit awareness, `data/latest_scan.json` snapshots, and JSON export/import.
 
 This app never places bets. Optional SharpAPI and Odds API keys stay in the browser's localStorage and are never committed.
@@ -22,8 +24,10 @@ This app never places bets. Optional SharpAPI and Odds API keys stay in the brow
 ## Local / Pages files
 
 - `index.html` — app shell
+- `analytics.js` — Leak-Finder buckets and Steam Guard math
 - `app.js` — scanner, skeptic, slip, grader
 - `styles.css` — layout, including phone/tablet breakpoints
+- `tests/analytics.test.js` — unit tests (`node --test tests/analytics.test.js`)
 - `data/latest_scan.json` — optional snapshot a scheduled job can overwrite
 - `backtest.html` — historical closing-odds backtest from v4
 

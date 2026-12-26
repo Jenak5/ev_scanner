@@ -125,11 +125,28 @@ pointer-events:none}
 .switch.on i{left:20px;background:var(--g)}
 .file-inp{width:100%;font-size:12px;color:var(--muted)}
 a{color:var(--cyan)}
+.leak{background:var(--card);border:1px solid var(--border);border-radius:var(--radius-lg);padding:14px 14px 8px;margin:12px 0 16px}
+.leak-t{font-size:12px;font-weight:700;letter-spacing:2px;color:var(--cyan);font-family:var(--mono);margin-bottom:8px}
+.leak-g{font-size:10px;letter-spacing:1.4px;color:var(--muted);font-family:var(--mono);font-weight:700;margin:12px 0 6px}
+.edge-badges{display:flex;align-items:center;gap:5px;margin-bottom:4px;flex-wrap:wrap;padding-right:92px}
+.leak-item{padding:9px 0;border-bottom:1px solid rgba(255,255,255,.04)}
+.leak-item-top{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.leak-stats{display:flex;flex-wrap:wrap;gap:8px 12px;margin-top:4px;font-size:12px;font-family:var(--mono);color:var(--text)}
+.leak-name{font-weight:700;color:#fff}
+.leak-meta{font-size:10px;color:var(--muted);font-family:var(--mono);margin-top:3px;line-height:1.45}
+.tag{display:inline-flex;align-items:center;justify-content:center;font-size:9px;font-weight:700;padding:3px 7px;border-radius:4px;font-family:var(--mono);letter-spacing:.4px;white-space:nowrap}
+.tag-leak{background:rgba(244,63,94,.1);color:var(--drop);border:1px solid rgba(244,63,94,.22)}
+.tag-watch{background:rgba(251,191,36,.1);color:var(--recheck);border:1px solid rgba(251,191,36,.22)}
+.tag-work{background:rgba(0,255,170,.1);color:var(--keep);border:1px solid rgba(0,255,170,.22)}
+.steam-move{font-size:11px;color:#f3d48a;font-family:var(--mono);margin:0 0 8px;line-height:1.45}
+.steam-move.hot{color:#fecdd3}
+.v-unless{background:rgba(244,63,94,.12);color:#fecdd3;border:1px solid rgba(244,63,94,.28)}
 
 @media (max-width:720px){
   .hdr{flex-direction:column}
   .tabs{justify-content:flex-start;width:100%}
   .r3,.r4,.cslip-stats{grid-template-columns:1fr 1fr}
+  .edge-badges{padding-right:88px}
   .btn-row{grid-template-columns:1fr}
   .logo{font-size:20px}
   .edge-card{padding:14px 14px}

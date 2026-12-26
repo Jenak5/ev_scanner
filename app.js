@@ -111,9 +111,11 @@ let S={
   autoRefresh:false,autoMins:30,creditsRemaining:null,creditsUsed:null,
   pricedAt:null,pricingNote:'',snapshotMeta:null,sampleMode:false,
   matchups:[],pipeline:'idle',resolvingParlay:null,editingSlipLeg:null,
-  blendModel:true,manualNotes:{},injuryStatus:'',newsStatus:'',standingsStatus:''
+  blendModel:true,manualNotes:{},injuryStatus:'',newsStatus:'',standingsStatus:'',
+  steamEnabled:true,steamCents:5,steamPoints:2
 };
 let autoTimer=null;
+let OPEN_SNAPSHOTS={};
 
 function save(){
   try{
@@ -123,8 +125,10 @@ function save(){
       includeOtherSports:S.includeOtherSports,scanMode:S.scanMode,autoRefresh:S.autoRefresh,
       autoMins:S.autoMins,blendModel:S.blendModel,manualNotes:S.manualNotes,matchups:S.matchups,
       pricedAt:S.pricedAt,pricingNote:S.pricingNote,creditsRemaining:S.creditsRemaining,
-      snapshotMeta:S.snapshotMeta,sampleMode:S.sampleMode
+      snapshotMeta:S.snapshotMeta,sampleMode:S.sampleMode,
+      steamEnabled:S.steamEnabled,steamCents:S.steamCents,steamPoints:S.steamPoints
     }));
+    localStorage.setItem('evpro5_opens',JSON.stringify(OPEN_SNAPSHOTS||{}));
   }catch(e){}
 }
 function load(){
@@ -134,7 +138,7 @@ function load(){
       const old=JSON.parse(localStorage.getItem('evpro4'));
       if(old)d={apiKey:old.apiKey,bankroll:old.bankroll,kellyMult:old.kellyMult,results:old.results,edges:old.edges,slips:old.slips,activeSlip:old.activeSlip};
     }
-    if(!d)return;
+    if(d){
     S.apiKey=d.apiKey||'';S.sharpKey=d.sharpKey||'';S.oddsProvider=d.oddsProvider||'espn';S.bankroll=d.bankroll||100;S.kellyMult=d.kellyMult||.25;
     S.results=d.results||[];S.edges=d.edges||[];S.slips=d.slips||[{name:'Slip 1',legs:[]}];
     S.activeSlip=d.activeSlip||0;if(!S.slips.length)S.slips=[{name:'Slip 1',legs:[]}];
@@ -146,7 +150,15 @@ function load(){
     S.manualNotes=d.manualNotes||{};S.matchups=d.matchups||[];S.pricedAt=d.pricedAt||null;
     S.pricingNote=d.pricingNote||'';S.creditsRemaining=d.creditsRemaining??null;
     S.snapshotMeta=d.snapshotMeta||null;S.sampleMode=!!d.sampleMode;
+    S.steamEnabled=d.steamEnabled!==false;
+    S.steamCents=d.steamCents!=null?Number(d.steamCents):5;
+    S.steamPoints=d.steamPoints!=null?Number(d.steamPoints):2;
+    }
   }catch(e){}
+  try{OPEN_SNAPSHOTS=JSON.parse(localStorage.getItem('evpro5_opens')||'{}')||{}}catch(e){OPEN_SNAPSHOTS={}}
+}
+function steamCfg(){
+  return EVAnalytics.steamSettings({enabled:S.steamEnabled,cents:S.steamCents,points:S.steamPoints});
 }
 function loadCustomRatings(){
   try{
@@ -469,10 +481,42 @@ function skepticPass(edge){
   if(edge.sampleMode && flags.length<3)flags.push('Sample slate — confirm live prices before acting');
   return{verdict,flags:flags.slice(0,3)};
 }
+function edgeSnapshot(edge){
+  const key=EVAnalytics.snapshotKey(edge);
+  if(OPEN_SNAPSHOTS[key])return OPEN_SNAPSHOTS[key];
+  if(edge.openingPrice!=null||edge.openingLine!=null||edge.priorPrice!=null||edge.priorLine!=null){
+    return{
+      openingPrice:edge.openingPrice,openingLine:edge.openingLine,
+      priorPrice:edge.priorPrice,priorLine:edge.priorLine,
+      currentPrice:edge.bestPrice,currentLine:edge.marketKey==='spreads'?EVAnalytics.parseSpreadLine(edge):edge.line
+    };
+  }
+  return null;
+}
+function attachSteam(edge){
+  const steam=EVAnalytics.evaluateSteamGuard(edge, edgeSnapshot(edge), steamCfg());
+  return Object.assign({},edge,{
+    steam,
+    moveLabel:steam.label||'',
+    openingPrice:steam.openingPrice,openingLine:steam.openingLine,
+    priorPrice:steam.priorPrice,priorLine:steam.priorLine
+  });
+}
+function recordSideSnapshot(eventId,marketKey,side,price,line,openPrice,openLine,source){
+  if(!eventId||price==null)return;
+  EVAnalytics.upsertSnapshot(OPEN_SNAPSHOTS, EVAnalytics.snapshotKey({eventId,marketKey,outcomeName:side}), {
+    price, line:line!=null&&line!==''?Number(line):null,
+    openPrice:openPrice!=null?openPrice:null,
+    openLine:openLine!=null&&openLine!==''?Number(openLine):null,
+    source:source||'scan', at:S.pricedAt||nowIso()
+  });
+}
 function applySkeptic(edges){
   return (edges||[]).map(e=>{
-    const s=skepticPass(e);
-    return Object.assign({},e,{verdict:s.verdict,skepticFlags:s.flags,grade:e.grade&&e.grade.l?e.grade:getGrade(e.ev||0)});
+    const steamed=attachSteam(e);
+    const s=skepticPass(steamed);
+    const merged=EVAnalytics.applySteamToSkeptic(s.verdict,s.flags,steamed.steam);
+    return Object.assign({},steamed,{verdict:merged.verdict,skepticFlags:merged.flags,grade:e.grade&&e.grade.l?e.grade:getGrade(e.ev||0)});
   });
 }
 
@@ -553,6 +597,7 @@ function buildGameEdges(game,sportKey,modelResult){
         const books=dedupBooks(oc.books.map(b=>({name:b.book,price:b.price})));
         if(!books.length)return;
         const best=books.reduce((a,b)=>americanToProb(b.price)<americanToProb(a.price)?b:a,books[0]);
+        recordSideSnapshot(game.id,mktKey,oc.name,best.price,oc.point,null,null,'odds-scan');
         const bestProb=americanToProb(best.price);
         let marketFair=priced.fair[ok];
         if(marketFair==null)return;
@@ -651,6 +696,7 @@ function buildPropEdges(propsData,event,sportKey){
     const pushSide=(dir,fair,books,priceField)=>{
       if(!books.length||fair==null)return;
       const best=books.reduce((a,b)=>americanToProb(b.price)<americanToProb(a.price)?b:a,books[0]);
+      recordSideSnapshot(pl.event.id,pl.market,pl.player+'|'+dir,best.price,consensusPoint,null,null,'odds-scan');
       const bestProb=americanToProb(best.price);
       const ev=calcEv(fair,bestProb);
       if(ev<.02||fair<.05)return;
@@ -689,8 +735,15 @@ function parseAmerican(v){
   return isNaN(n)||n===0?null:n;
 }
 function espnCloseOdds(side){return parseAmerican((((side||{}).close)||{}).odds)}
+function espnOpenOdds(side){return parseAmerican((((side||{}).open)||{}).odds)}
 function espnCloseLine(side){
   const line=(((side||{}).close)||{}).line;
+  if(line==null||line==='')return null;
+  const n=parseFloat(String(line).replace(/[ou]/ig,''));
+  return isNaN(n)?null:n;
+}
+function espnOpenLine(side){
+  const line=(((side||{}).open)||{}).line;
   if(line==null||line==='')return null;
   const n=parseFloat(String(line).replace(/[ou]/ig,''));
   return isNaN(n)?null:n;
@@ -708,6 +761,28 @@ function extractEspnDkOdds(odds){
   const underOdds=espnCloseOdds(tot.under)??parseAmerican(odds.underOdds);
   if(homeML==null&&awayML==null&&homeSpreadOdds==null&&overOdds==null)return null;
   return{provider:(odds.provider||{}).displayName||(odds.provider||{}).name||'DraftKings',homeML,awayML,spread,homeSpreadOdds,awaySpreadOdds,total,overOdds,underOdds};
+}
+function extractEspnOpenOdds(odds){
+  if(!odds)return null;
+  const ml=odds.moneyline||{},sp=odds.pointSpread||{},tot=odds.total||{};
+  return{
+    homeML:espnOpenOdds(ml.home),awayML:espnOpenOdds(ml.away),
+    spread:espnOpenLine(sp.home),
+    homeSpreadOdds:espnOpenOdds(sp.home),awaySpreadOdds:espnOpenOdds(sp.away),
+    total:espnOpenLine(tot.over)??espnOpenLine(tot.under),
+    overOdds:espnOpenOdds(tot.over),underOdds:espnOpenOdds(tot.under)
+  };
+}
+function recordEspnGameSnapshots(game,odds,opens){
+  if(!game||!odds)return;
+  opens=opens||{};
+  const src='espn-open';
+  if(odds.homeML!=null)recordSideSnapshot(game.id,'h2h',game.home,odds.homeML,null,opens.homeML,null,src);
+  if(odds.awayML!=null)recordSideSnapshot(game.id,'h2h',game.away,odds.awayML,null,opens.awayML,null,src);
+  if(odds.spread!=null&&odds.homeSpreadOdds!=null)recordSideSnapshot(game.id,'spreads',game.home,odds.homeSpreadOdds,odds.spread,opens.homeSpreadOdds,opens.spread,src);
+  if(odds.spread!=null&&odds.awaySpreadOdds!=null)recordSideSnapshot(game.id,'spreads',game.away,odds.awaySpreadOdds,-odds.spread,opens.awaySpreadOdds,opens.spread!=null?-opens.spread:null,src);
+  if(odds.total!=null&&odds.overOdds!=null)recordSideSnapshot(game.id,'totals','Over',odds.overOdds,odds.total,opens.overOdds,opens.total,src);
+  if(odds.total!=null&&odds.underOdds!=null)recordSideSnapshot(game.id,'totals','Under',odds.underOdds,odds.total,opens.underOdds,opens.total,src);
 }
 async function fetchEspnSummary(sportKey,eventId){
   const m=ESPN_MAP[sportKey];if(!m)return null;
@@ -743,12 +818,15 @@ function pushEspnEdge(edges,base){
 }
 async function buildEspnEdgesForGame(game,sportKey){
   const sport=SPORTS_MAP[sportKey];
+  let oddsBlob=game.odds;
   let odds=extractEspnDkOdds(game.odds);
   let pred=null;
   if(!odds || odds.homeML==null || odds.homeSpreadOdds==null){
     const summary=await fetchEspnSummary(sportKey,game.id);
     if(summary){
-      odds=odds||extractEspnDkOdds((summary.pickcenter||[])[0]);
+      const pc=(summary.pickcenter||[])[0];
+      if(!odds){odds=extractEspnDkOdds(pc);oddsBlob=pc||oddsBlob}
+      else if(pc && (!oddsBlob || extractEspnOpenOdds(oddsBlob)==null || extractEspnOpenOdds(oddsBlob).homeML==null))oddsBlob=pc;
       pred=predictorFromSummary(summary);
     }
   }else{
@@ -756,6 +834,7 @@ async function buildEspnEdgesForGame(game,sportKey){
     pred=predictorFromSummary(summary);
   }
   if(!odds)return[];
+  recordEspnGameSnapshots(game,odds,extractEspnOpenOdds(oddsBlob)||extractEspnOpenOdds(game.odds));
   const model=computeModelEdge(game.home,game.away,sportKey);
   const edges=[];
   const event=game.away+' vs '+game.home;
@@ -978,7 +1057,21 @@ async function loadSnapshot(silent){
 function applyImportedData(data,fromSnapshot){
   if(!data)return;
   if(Array.isArray(data))data={edges:data};
+  if(data.openingSnapshots && typeof data.openingSnapshots==='object'){
+    Object.keys(data.openingSnapshots).forEach(k=>{OPEN_SNAPSHOTS[k]=data.openingSnapshots[k]});
+  }
   if(data.edges){
+    data.edges.forEach(e=>{
+      if(e.bestPrice==null)return;
+      const line=e.marketKey==='spreads'?EVAnalytics.parseSpreadLine(e):(e.line!==''&&e.line!=null?e.line:null);
+      EVAnalytics.upsertSnapshot(OPEN_SNAPSHOTS, EVAnalytics.snapshotKey(e), {
+        price:e.bestPrice, line,
+        openPrice:e.openingPrice!=null?e.openingPrice:null,
+        openLine:e.openingLine!=null?e.openingLine:null,
+        source:e.openingPrice!=null||e.openingLine!=null?'snapshot-open':'snapshot',
+        at:S.pricedAt||nowIso()
+      });
+    });
     S.edges=applySkeptic(data.edges.map(e=>Object.assign({grade:getGrade(e.ev||0)},e)));
     S.sampleMode=data.source==='sample'||!!data.sampleMode;
   }
@@ -1256,6 +1349,42 @@ async function captureClosingLines(){
   S.scanStatus='Captured closing lines for '+updated+' bets';
   render();
 }
+function leakTagClass(status){
+  return status==='Actionable Leak'?'tag-leak':status==='Working'?'tag-work':'tag-watch';
+}
+function renderLeakFinder(){
+  const lf=EVAnalytics.buildLeakFinder(S.results);
+  let h='<div class="leak"><div class="leak-t">LEAK-FINDER</div>';
+  h+='<div class="note">'+esc(lf.note)+'</div>';
+  if(S.results.some(r=>String(r.id||'').indexOf('sample_clv_')===0)){
+    h+='<div class="banner sample" style="margin-top:10px">Sample graded bets are loaded. Treat these buckets as a demo, not live process leaks.</div>';
+  }
+  if(lf.empty){
+    h+='<div class="empty" style="margin:12px 0 6px;padding:22px 12px">No graded picks yet. Leak alerts activate after '+lf.minGraded+' graded straight bets. Load sample CLV bets to preview the buckets, or log plays and grade W/L.</div></div>';
+    return h;
+  }
+  h+='<div class="row r3" style="margin-top:10px">';
+  [{l:'GRADED',v:lf.gradedN,c:'#fff'},{l:'ALERT AT',v:lf.minGraded,c:'var(--cyan)'},{l:'BUCKET MIN N',v:lf.bucketMinN,c:'var(--gold)'}].forEach(s=>{
+    h+='<div class="box"><div class="vl">'+s.l+'</div><div class="val" style="color:'+s.c+';font-size:16px">'+s.v+'</div></div>';
+  });
+  h+='</div>';
+  if(lf.biggestLeak){
+    const b=lf.biggestLeak;
+    h+='<div class="banner warn">Biggest leak to fix first: '+esc(b.group)+' · '+esc(b.label)+' · N='+b.n+' · '+esc(b.record)+' · ROI '+(b.roi>=0?'+':'')+b.roi.toFixed(1)+'%'+(b.avgClv!=null?' · avg CLV '+(b.avgClv>=0?'+':'')+b.avgClv.toFixed(1)+'%':'')+'</div>';
+  }else if(lf.starter){
+    h+='<div class="banner info">Starter mode: '+lf.gradedN+' / '+lf.minGraded+' graded picks. Buckets below are Watch-only until the sample is large enough.</div>';
+  }
+  lf.groups.forEach(g=>{
+    h+='<div class="leak-g">'+esc(g.name.toUpperCase())+'</div>';
+    g.buckets.forEach(b=>{
+      h+='<div class="leak-item"><div class="leak-item-top"><div class="leak-name">'+esc(b.label)+'</div><span class="tag '+leakTagClass(b.status)+'">'+esc(b.status)+'</span></div>';
+      h+='<div class="leak-stats"><span>N '+b.n+'</span><span>'+esc(b.record)+'</span><span style="color:'+(b.roi>=0?'var(--g)':'var(--r)')+'">ROI '+(b.roi>=0?'+':'')+b.roi.toFixed(1)+'%</span><span>CLV '+(b.avgClv==null?'—':((b.avgClv>=0?'+':'')+b.avgClv.toFixed(1)+'%'))+'</span></div>';
+      h+='<div class="leak-meta">edge '+(b.avgEdge==null?'—':((b.avgEdge>=0?'+':'')+(b.avgEdge*100).toFixed(1)+'%'))+' · '+(b.units>=0?'+':'')+b.units.toFixed(2)+'u · '+(b.profit>=0?'+$':'−$')+Math.abs(b.profit).toFixed(2)+'</div></div>';
+    });
+  });
+  h+='</div>';
+  return h;
+}
 function graderStats(){
   const resolved=S.results.filter(r=>r.status!=='pending');
   const wins=resolved.filter(r=>r.hit);
@@ -1270,9 +1399,24 @@ function graderStats(){
 }
 function loadSampleGrader(){
   const samples=[
-    {id:'sample_clv_1',type:'straight',player:'Los Angeles Rams',dir:'ML',line:'',stat:'Moneyline',book:'DraftKings',price:120,takenOdds:120,fairProb:.47,wager:12,ev:.034,grade:'C',sport:'NFL',sportEmoji:'🏈',event:'Los Angeles Rams vs Seattle Seahawks',date:new Date().toLocaleDateString(),status:'pending',hit:null,payout:0,sportKey:'americanfootball_nfl',homeTeam:'Seattle Seahawks',awayTeam:'Los Angeles Rams',marketKey:'h2h',outcomeName:'Los Angeles Rams',sampleClosing:105,closingOdds:null},
-    {id:'sample_clv_2',type:'straight',player:'Philadelphia 76ers',dir:'+4.5',line:'',stat:'Spread',book:'FanDuel',price:-105,takenOdds:-105,fairProb:.52,wager:10,ev:.041,grade:'C',sport:'NBA',sportEmoji:'🏀',event:'Philadelphia 76ers vs Los Angeles Lakers',date:new Date().toLocaleDateString(),status:'won',hit:true,payout:19.52,sportKey:'basketball_nba',homeTeam:'Los Angeles Lakers',awayTeam:'Philadelphia 76ers',marketKey:'spreads',outcomeName:'Philadelphia 76ers',sampleClosing:-115,closingOdds:-115},
-    {id:'sample_clv_3',type:'straight',player:'Tampa Bay Lightning',dir:'OVER',line:6.5,stat:'Total',book:'BetMGM',price:-102,takenOdds:-102,fairProb:.51,wager:8,ev:.028,grade:'C',sport:'NHL',sportEmoji:'🏒',event:'Tampa Bay Lightning vs Florida Panthers',date:new Date().toLocaleDateString(),status:'lost',hit:false,payout:0,sportKey:'icehockey_nhl',homeTeam:'Florida Panthers',awayTeam:'Tampa Bay Lightning',marketKey:'totals',outcomeName:'Over',sampleClosing:-110,closingOdds:-110}
+    {id:'sample_clv_1',type:'straight',player:'Los Angeles Rams',dir:'ML',line:'',stat:'Moneyline',book:'DraftKings',price:120,takenOdds:120,fairProb:.47,wager:12,ev:.034,grade:'C',sport:'NFL',sportEmoji:'🏈',event:'Los Angeles Rams vs Seattle Seahawks',date:new Date().toLocaleDateString(),status:'pending',hit:null,payout:0,sportKey:'americanfootball_nfl',homeTeam:'Seattle Seahawks',awayTeam:'Los Angeles Rams',marketKey:'h2h',outcomeName:'Los Angeles Rams',sampleClosing:105,closingOdds:null,verdict:'RECHECK'},
+    {id:'sample_clv_2',type:'straight',player:'Philadelphia 76ers',dir:'+4.5',line:'',stat:'Spread',book:'FanDuel',price:-105,takenOdds:-105,fairProb:.52,wager:10,ev:.041,grade:'C',sport:'NBA',sportEmoji:'🏀',event:'Philadelphia 76ers vs Los Angeles Lakers',date:new Date().toLocaleDateString(),status:'won',hit:true,payout:19.52,sportKey:'basketball_nba',homeTeam:'Los Angeles Lakers',awayTeam:'Philadelphia 76ers',marketKey:'spreads',outcomeName:'Philadelphia 76ers',sampleClosing:-115,closingOdds:-115,verdict:'KEEP'},
+    {id:'sample_clv_3',type:'straight',player:'Tampa Bay Lightning',dir:'OVER',line:6.5,stat:'Total',book:'BetMGM',price:-102,takenOdds:-102,fairProb:.51,wager:8,ev:.028,grade:'C',sport:'NHL',sportEmoji:'🏒',event:'Tampa Bay Lightning vs Florida Panthers',date:new Date().toLocaleDateString(),status:'lost',hit:false,payout:0,sportKey:'icehockey_nhl',homeTeam:'Florida Panthers',awayTeam:'Tampa Bay Lightning',marketKey:'totals',outcomeName:'Over',sampleClosing:-110,closingOdds:-110,verdict:'RECHECK'},
+    {id:'sample_clv_4',type:'straight',player:'Chicago Bears',dir:'+3.5',line:'',stat:'Spread',book:'DraftKings',price:-110,takenOdds:-110,fairProb:.53,wager:10,ev:.036,grade:'C',sport:'NFL',sportEmoji:'🏈',event:'Green Bay Packers vs Chicago Bears',date:new Date().toLocaleDateString(),status:'lost',hit:false,payout:0,homeTeam:'Chicago Bears',awayTeam:'Green Bay Packers',marketKey:'spreads',outcomeName:'Chicago Bears',closingOdds:-118,verdict:'RECHECK'},
+    {id:'sample_clv_5',type:'straight',player:'Buffalo Bills',dir:'-2.5',line:'',stat:'Spread',book:'DraftKings',price:-108,takenOdds:-108,fairProb:.54,wager:10,ev:.033,grade:'C',sport:'NFL',sportEmoji:'🏈',event:'Buffalo Bills vs Denver Broncos',date:new Date().toLocaleDateString(),status:'lost',hit:false,payout:0,homeTeam:'Denver Broncos',awayTeam:'Buffalo Bills',marketKey:'spreads',outcomeName:'Buffalo Bills',closingOdds:-120,verdict:'RECHECK'},
+    {id:'sample_clv_6',type:'straight',player:'Dallas Cowboys',dir:'ML',line:'',stat:'Moneyline',book:'FanDuel',price:135,takenOdds:135,fairProb:.46,wager:10,ev:.041,grade:'C',sport:'NFL',sportEmoji:'🏈',event:'Dallas Cowboys vs New York Giants',date:new Date().toLocaleDateString(),status:'lost',hit:false,payout:0,homeTeam:'New York Giants',awayTeam:'Dallas Cowboys',marketKey:'h2h',outcomeName:'Dallas Cowboys',closingOdds:118,verdict:'KEEP'},
+    {id:'sample_clv_7',type:'straight',player:'Miami Dolphins',dir:'+6.5',line:'',stat:'Spread',book:'DraftKings',price:-105,takenOdds:-105,fairProb:.52,wager:10,ev:.029,grade:'C',sport:'NFL',sportEmoji:'🏈',event:'Miami Dolphins vs New England Patriots',date:new Date().toLocaleDateString(),status:'lost',hit:false,payout:0,homeTeam:'New England Patriots',awayTeam:'Miami Dolphins',marketKey:'spreads',outcomeName:'Miami Dolphins',closingOdds:-115,verdict:'RECHECK'},
+    {id:'sample_clv_8',type:'straight',player:'Las Vegas Raiders',dir:'ML',line:'',stat:'Moneyline',book:'BetMGM',price:145,takenOdds:145,fairProb:.44,wager:10,ev:.038,grade:'C',sport:'NFL',sportEmoji:'🏈',event:'Las Vegas Raiders vs Kansas City Chiefs',date:new Date().toLocaleDateString(),status:'lost',hit:false,payout:0,homeTeam:'Kansas City Chiefs',awayTeam:'Las Vegas Raiders',marketKey:'h2h',outcomeName:'Las Vegas Raiders',closingOdds:125,verdict:'RECHECK'},
+    {id:'sample_clv_9',type:'straight',player:'New York Jets',dir:'+7',line:'',stat:'Spread',book:'FanDuel',price:-110,takenOdds:-110,fairProb:.51,wager:10,ev:.027,grade:'C',sport:'NFL',sportEmoji:'🏈',event:'New York Jets vs Baltimore Ravens',date:new Date().toLocaleDateString(),status:'won',hit:true,payout:19.09,homeTeam:'Baltimore Ravens',awayTeam:'New York Jets',marketKey:'spreads',outcomeName:'New York Jets',closingOdds:-112,verdict:'KEEP'},
+    {id:'sample_clv_10',type:'straight',player:'Cleveland Browns',dir:'+4',line:'',stat:'Spread',book:'DraftKings',price:-108,takenOdds:-108,fairProb:.52,wager:10,ev:.031,grade:'C',sport:'NFL',sportEmoji:'🏈',event:'Cleveland Browns vs Cincinnati Bengals',date:new Date().toLocaleDateString(),status:'lost',hit:false,payout:0,homeTeam:'Cincinnati Bengals',awayTeam:'Cleveland Browns',marketKey:'spreads',outcomeName:'Cleveland Browns',closingOdds:-118,verdict:'RECHECK'},
+    {id:'sample_clv_11',type:'straight',player:'Boston Celtics',dir:'-5.5',line:'',stat:'Spread',book:'DraftKings',price:-110,takenOdds:-110,fairProb:.56,wager:10,ev:.048,grade:'B',sport:'NBA',sportEmoji:'🏀',event:'Boston Celtics vs Brooklyn Nets',date:new Date().toLocaleDateString(),status:'won',hit:true,payout:19.09,homeTeam:'Brooklyn Nets',awayTeam:'Boston Celtics',marketKey:'spreads',outcomeName:'Boston Celtics',closingOdds:-125,verdict:'KEEP'},
+    {id:'sample_clv_12',type:'straight',player:'Denver Nuggets',dir:'ML',line:'',stat:'Moneyline',book:'FanDuel',price:-140,takenOdds:-140,fairProb:.61,wager:10,ev:.044,grade:'C',sport:'NBA',sportEmoji:'🏀',event:'Denver Nuggets vs Utah Jazz',date:new Date().toLocaleDateString(),status:'won',hit:true,payout:17.14,homeTeam:'Utah Jazz',awayTeam:'Denver Nuggets',marketKey:'h2h',outcomeName:'Denver Nuggets',closingOdds:-155,verdict:'KEEP'},
+    {id:'sample_clv_13',type:'straight',player:'OVER',dir:'OVER',line:224.5,stat:'Total',book:'DraftKings',price:-108,takenOdds:-108,fairProb:.54,wager:10,ev:.039,grade:'C',sport:'NBA',sportEmoji:'🏀',event:'Milwaukee Bucks vs Indiana Pacers',date:new Date().toLocaleDateString(),status:'won',hit:true,payout:19.26,homeTeam:'Indiana Pacers',awayTeam:'Milwaukee Bucks',marketKey:'totals',outcomeName:'Over',closingOdds:-118,verdict:'KEEP'},
+    {id:'sample_clv_14',type:'straight',player:'New York Rangers',dir:'ML',line:'',stat:'Moneyline',book:'BetMGM',price:115,takenOdds:115,fairProb:.51,wager:10,ev:.042,grade:'C',sport:'NHL',sportEmoji:'🏒',event:'New York Rangers vs New Jersey Devils',date:new Date().toLocaleDateString(),status:'won',hit:true,payout:21.5,homeTeam:'New Jersey Devils',awayTeam:'New York Rangers',marketKey:'h2h',outcomeName:'New York Rangers',closingOdds:105,verdict:'KEEP'},
+    {id:'sample_clv_15',type:'straight',player:'UNDER',dir:'UNDER',line:6,stat:'Total',book:'DraftKings',price:-105,takenOdds:-105,fairProb:.53,wager:10,ev:.035,grade:'C',sport:'NHL',sportEmoji:'🏒',event:'Toronto Maple Leafs vs Montreal Canadiens',date:new Date().toLocaleDateString(),status:'lost',hit:false,payout:0,homeTeam:'Montreal Canadiens',awayTeam:'Toronto Maple Leafs',marketKey:'totals',outcomeName:'Under',closingOdds:-102,verdict:'RECHECK'},
+    {id:'sample_clv_16',type:'straight',player:'Atlanta Braves',dir:'ML',line:'',stat:'Moneyline',book:'FanDuel',price:-125,takenOdds:-125,fairProb:.58,wager:10,ev:.037,grade:'C',sport:'MLB',sportEmoji:'⚾',event:'Atlanta Braves vs Miami Marlins',date:new Date().toLocaleDateString(),status:'won',hit:true,payout:18,homeTeam:'Miami Marlins',awayTeam:'Atlanta Braves',marketKey:'h2h',outcomeName:'Atlanta Braves',closingOdds:-135,verdict:'KEEP'},
+    {id:'sample_clv_17',type:'straight',player:'Duke Blue Devils',dir:'-3.5',line:'',stat:'Spread',book:'Caesars',price:-110,takenOdds:-110,fairProb:.55,wager:10,ev:.04,grade:'C',sport:'NCAAB',sportEmoji:'🏀',event:'Duke Blue Devils vs Wake Forest Demon Deacons',date:new Date().toLocaleDateString(),status:'won',hit:true,payout:19.09,homeTeam:'Wake Forest Demon Deacons',awayTeam:'Duke Blue Devils',marketKey:'spreads',outcomeName:'Duke Blue Devils',closingOdds:-120,verdict:'KEEP'},
+    {id:'sample_clv_18',type:'straight',player:'Tennessee Titans',dir:'+5.5',line:'',stat:'Spread',book:'DraftKings',price:-110,takenOdds:-110,fairProb:.52,wager:10,ev:.03,grade:'C',sport:'NFL',sportEmoji:'🏈',event:'Tennessee Titans vs Houston Texans',date:new Date().toLocaleDateString(),status:'lost',hit:false,payout:0,homeTeam:'Houston Texans',awayTeam:'Tennessee Titans',marketKey:'spreads',outcomeName:'Tennessee Titans',closingOdds:-120,verdict:'RECHECK'}
   ];
   samples.forEach(s=>{
     if(s.closingOdds!=null){const m=clvMetrics(s.takenOdds,s.closingOdds);s.clvCents=m.clvCents;s.clvPct=m.clvPct;s.clvBeat=m.beat}
@@ -1435,15 +1579,17 @@ function render(){
         h+='<div class="edge-card" style="background:rgba('+grade.bg+',.03);border:1px solid rgba('+grade.bg+',.1)" onclick="S.expandedIdx=S.expandedIdx==='+i+'?null:'+i+';render()">';
         h+='<div class="add-btn'+(onSlip?' added':'')+'" onclick="event.stopPropagation();toggleSlip('+i+')" title="'+(onSlip?'Remove from slip':'Add to slip')+'">'+(onSlip?'✓':'+')+'</div>';
         h+='<div class="grade" style="background:rgba('+grade.bg+',.06);border:2px solid rgba('+grade.bg+',.2);color:'+grade.c+'">'+grade.l+'</div>';
-        h+='<div style="display:flex;align-items:center;gap:5px;margin-bottom:4px;flex-wrap:wrap">';
+        h+='<div class="edge-badges">';
         h+='<span style="font-size:10px;color:'+grade.c+';font-weight:700;font-family:var(--mono)">#'+(i+1)+'</span>';
         h+='<span style="font-size:10px;padding:2px 6px;border-radius:3px;background:'+edge.sportColor+'10;color:'+edge.sportColor+';border:1px solid '+edge.sportColor+'20;font-family:var(--mono);font-weight:600">'+esc(edge.sportEmoji)+' '+esc(edge.sport)+'</span>';
         h+='<span class="edge-source '+sourceClass(edge)+'">'+esc(sourceLabel(edge))+'</span>';
         h+='<span class="verdict '+verdictClass(edge.verdict)+'">'+esc(edge.verdict||'KEEP')+'</span>';
+        if(edge.steam&&edge.steam.triggered)h+='<span class="verdict v-unless">UNLESS</span>';
         h+='</div>';
         h+='<div style="font-size:16px;font-weight:700;color:#fff;padding-right:85px;line-height:1.3">'+esc(edge.player)+'</div>';
         h+='<div style="font-size:12px;color:var(--muted);margin-bottom:2px">'+esc(edge.event)+'</div>';
         h+='<div style="font-size:13px;color:var(--text);margin-bottom:8px">'+esc(edge.direction)+' '+esc(edge.line)+' '+esc(edge.stat)+' @ <span style="color:var(--g);font-weight:600">'+esc(edge.bestBook)+'</span> <span style="font-family:var(--mono);color:var(--muted)">('+fmtOdds(edge.bestPrice)+')</span></div>';
+        if(edge.moveLabel)h+='<div class="steam-move'+(edge.steam&&edge.steam.triggered?' hot':'')+'">Move: '+esc(edge.moveLabel)+'</div>';
         if(edge.injuries&&edge.injuries.length){
           h+='<div class="injury">'+edge.injuries.slice(0,2).map(x=>esc(x.player)+' · '+esc(x.status)).join(' · ')+'</div>';
         }
@@ -1459,6 +1605,7 @@ function render(){
           h+='<div style="padding-top:8px;border-top:1px solid var(--border)" onclick="event.stopPropagation()">';
           h+='<div class="note">Fair source: '+esc(edge.pricingLabel||sourceLabel(edge))+(edge.pricedAt?' · '+esc(fmtTime(edge.pricedAt)):'')+'</div>';
           if(edge.marketFair!=null)h+='<div class="note">Market fair '+(edge.marketFair*100).toFixed(1)+'%'+(edge.modelProb!=null?' · model '+(edge.modelProb*100).toFixed(1)+'%':'')+(edge.homeRating!=null?' · ratings '+Number(edge.homeRating).toFixed(1)+' / '+Number(edge.awayRating).toFixed(1):'')+'</div>';
+          if(edge.moveLabel)h+='<div class="note">Steam Guard: '+esc(edge.moveLabel)+(edge.steam&&edge.steam.triggered?' · Unless check fired':' · within threshold')+'</div>';
           if(edge.injuries&&edge.injuries.length){
             h+='<div class="injury"><strong>Injury / lineup</strong><br>'+edge.injuries.map(x=>esc(x.team)+': '+esc(x.player)+' ('+esc(x.status)+') — '+esc(x.comment||'')).join('<br>')+'</div>';
           }
@@ -1547,6 +1694,7 @@ function render(){
       h+='</div>';
       if(g.avgCents!=null)h+='<div class="meta-line">Average CLV '+g.avgCents.toFixed(2)+' implied-probability cents · Net P/L '+(g.totalPayout-g.totalWagered>=0?'+$':'−$')+Math.abs(g.totalPayout-g.totalWagered).toFixed(2)+'</div>';
     }
+    h+=renderLeakFinder();
     if(S.resolvingParlay){
       const r=S.results.find(r=>r.id===S.resolvingParlay);
       if(r&&r.legs){
@@ -1586,7 +1734,7 @@ function render(){
         h+='</div></div></div>';
       });
     }
-    if(!S.results.length)h+='<div class="empty"><div style="margin-top:8px">No plays logged yet. Expand an edge and tap Log This Play, or load sample CLV bets.</div></div>';
+    if(!S.results.length)h+='<div class="empty"><div style="margin-top:8px">No plays logged yet. Expand an edge and tap Log This Play, or load sample CLV bets. Leak-Finder activates after 12 graded straight bets.</div></div>';
   }
 
   if(S.tab==='set'){
@@ -1620,6 +1768,13 @@ function render(){
     h+='<div class="toggle"><div><div class="lbl" style="margin:0">INCLUDE OTHER MAPPED SPORTS</div><div class="note">WNBA and soccer stay available. Default scan is NFL, NCAAF, NBA, NCAAB, NHL, MLB.</div></div><div class="switch'+(S.includeOtherSports?' on':'')+'" onclick="S.includeOtherSports=!S.includeOtherSports;save();render()"><i></i></div></div>';
     h+='</div>';
 
+    h+='<div class="setup"><div class="setup-t">Steam Guard ("Unless" check)</div>';
+    h+='<p class="note" style="margin-bottom:8px">Flags a Skeptic Unless when the line has already moved against you by the thresholds below, or through fair value. First-seen prices with no opening history never auto-drop.</p>';
+    h+='<div class="toggle"><div><div class="lbl" style="margin:0">ENABLE STEAM GUARD</div><div class="note">Default on. Uses ESPN open/close when present, otherwise earliest-seen local snapshots.</div></div><div class="switch'+(S.steamEnabled?' on':'')+'" onclick="S.steamEnabled=!S.steamEnabled;save();S.edges=applySkeptic(S.edges);render()"><i></i></div></div>';
+    h+='<div class="row r2"><div><label class="lbl">IMPLIED MOVE (¢)</label><input class="inp" type="number" step="0.5" min="1" max="20" value="'+S.steamCents+'" onblur="S.steamCents=Math.max(1,+this.value||5);save();S.edges=applySkeptic(S.edges);render()"></div>';
+    h+='<div><label class="lbl">SPREAD / TOTAL (PTS)</label><input class="inp" type="number" step="0.5" min="0.5" max="10" value="'+S.steamPoints+'" onblur="S.steamPoints=Math.max(0.5,+this.value||2);save();S.edges=applySkeptic(S.edges);render()"></div></div>';
+    h+='<div class="note">Defaults: 5¢ implied probability or 2.0 points against the bettor. A move through fair value, or 2× the threshold, is a DROP; otherwise RECHECK.</div></div>';
+
     h+='<div class="setup"><div class="setup-t">Optional custom ratings</div>';
     h+='<p class="note">Live ESPN standings are the default model input. Paste JSON only if you want a manual overlay.</p>';
     h+='<textarea id="ratingsInput" class="inp" style="height:80px;font-size:11px;resize:vertical;margin-top:8px" placeholder=\'{"basketball_nba":{"Team Name":{"net":5.5}}}\'></textarea>';
@@ -1634,7 +1789,7 @@ function render(){
     h+='<div class="setup"><div class="setup-t">Data</div>';
     h+='<button class="sm-btn" style="width:100%;margin-bottom:6px;color:var(--r)" onclick="if(confirm(\'Clear all scan results?\')){S.edges=[];S.matchups=[];save();render()}">CLEAR SCAN RESULTS</button>';
     h+='<button class="sm-btn" style="width:100%;margin-bottom:6px;color:var(--r)" onclick="if(confirm(\'Clear tracking history?\')){S.results=[];save();render()}">CLEAR TRACKING</button>';
-    h+='<button class="sm-btn" style="width:100%;color:var(--r)" onclick="if(confirm(\'Reset everything?\')){localStorage.removeItem(\'evpro5\');localStorage.removeItem(\'evpro4\');localStorage.removeItem(\'evpro4_ratings\');localStorage.removeItem(\'evpro5_ratings\');location.reload()}">FULL RESET</button></div>';
+    h+='<button class="sm-btn" style="width:100%;color:var(--r)" onclick="if(confirm(\'Reset everything?\')){localStorage.removeItem(\'evpro5\');localStorage.removeItem(\'evpro4\');localStorage.removeItem(\'evpro4_ratings\');localStorage.removeItem(\'evpro5_ratings\');localStorage.removeItem(\'evpro5_opens\');location.reload()}">FULL RESET</button></div>';
     h+='<div class="footer">+EV Scanner v5 · Research workflow for Jena · Not a sportsbook · <a href="backtest.html">Historical backtest</a></div>';
   }
 
