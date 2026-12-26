@@ -209,3 +209,150 @@ describe('Steam Guard price movement and Skeptic Unless', ()=>{
     assert.equal(snap.currentLine, -3.5);
   });
 });
+
+describe('Recalibrated letter grades and DROP badge suppression', ()=>{
+  it('maps sharp-edge ranges onto the new letter grades', ()=>{
+    assert.equal(A.getGrade(0.08).l, 'A+');
+    assert.equal(A.getGrade(0.079).l, 'A');
+    assert.equal(A.getGrade(0.06).l, 'A');
+    assert.equal(A.getGrade(0.045).l, 'B+');
+    assert.equal(A.getGrade(0.03).l, 'B');
+    assert.equal(A.getGrade(0.015).l, 'C');
+    assert.equal(A.getGrade(0).l, 'D');
+    assert.equal(A.getGrade(-0.01).l, 'F');
+  });
+
+  it('never shows an A+ or green letter grade on a DROP verdict', ()=>{
+    const dropped=A.displayGrade(0.274, 'DROP');
+    assert.equal(dropped.l, 'DROP');
+    assert.equal(dropped.muted, true);
+    assert.notEqual(dropped.c, '#00ffaa');
+    const kept=A.displayGrade(0.274, 'KEEP');
+    assert.equal(kept.l, 'A+');
+  });
+
+  it('keeps the Skeptic 20% EV DROP safeguard even after grade recalibration', ()=>{
+    assert.equal(A.SKEPTIC_DROP_EV, 0.20);
+    assert.equal(A.getGrade(0.20).l, 'A+');
+    assert.equal(A.displayGrade(0.20, 'DROP').l, 'DROP');
+  });
+});
+
+describe('Kalshi fee math and market parser', ()=>{
+  it('charges 1.75 cents taker fee at a 50 cent contract', ()=>{
+    assert.equal(Number(A.kalshiTakerFeeCents(50).toFixed(2)), 1.75);
+    assert.equal(Number(A.kalshiTakerFeeDollars(0.5).toFixed(4)), 0.0175);
+    assert.equal(A.kalshiTakerFeeCents(0), 0);
+  });
+
+  it('computes net edge, ROI, max buy, and quarter-Kelly after the taker fee', ()=>{
+    const ev=A.kalshiNetEv(0.55, 50, 'taker');
+    assert.ok(ev.feeCents > 1.7 && ev.feeCents < 1.8);
+    assert.equal(Number(ev.costCents.toFixed(2)), 51.75);
+    assert.equal(Number(ev.edgeCents.toFixed(2)), 3.25);
+    assert.ok(ev.roiPct > 0);
+    const maker=A.kalshiNetEv(0.55, 50, 'maker');
+    assert.equal(maker.feeCents, 0);
+    assert.equal(Number(maker.edgeCents.toFixed(2)), 5);
+    const maxBuy=A.kalshiMaxBuyCents(0.55, 'taker');
+    assert.ok(maxBuy < 55);
+    const qk=A.kalshiQuarterKelly(0.55, 50, 'taker', 0.25);
+    assert.ok(qk > 0 && qk < 0.25);
+  });
+
+  it('parses Kalshi dollar quotes into cents and sport labels', ()=>{
+    const parsed=A.parseKalshiMarket({
+      ticker:'KXNFLGAME-27JAN03DENNE-NE',
+      event_ticker:'KXNFLGAME-27JAN03DENNE',
+      title:'New England wins',
+      yes_sub_title:'New England',
+      no_sub_title:'New England',
+      yes_bid_dollars:'0.3800',
+      yes_ask_dollars:'0.4000',
+      no_bid_dollars:'0.6000',
+      no_ask_dollars:'0.6200',
+      last_price_dollars:'0.4000',
+      status:'active'
+    });
+    assert.equal(parsed.sport, 'NFL');
+    assert.equal(parsed.yesBid, 38);
+    assert.equal(parsed.yesAsk, 40);
+    assert.equal(parsed.noBid, 60);
+    assert.equal(parsed.noAsk, 62);
+    assert.equal(A.parseKalshiMarkets({markets:[{ticker:'KXNBAGAME-1', title:'NOP wins', yes_ask_dollars:'0.33'}]}).length, 1);
+    assert.equal(A.sportFromKalshiTicker('KXNHLGAME-27JAN01MINPIT-PIT'), 'NHL');
+  });
+
+  it('matches a Kalshi YES side to a scan fair probability by team name', ()=>{
+    const market=A.parseKalshiMarket({
+      ticker:'KXNFLGAME-1-NE', series_ticker:'KXNFLGAME', title:'New England wins',
+      yes_sub_title:'New England', yes_ask_dollars:'0.40'
+    });
+    const fair=A.matchKalshiToFair(market, [
+      {player:'Buffalo Bills', outcomeName:'Buffalo Bills', sport:'NFL', fairProb:0.44},
+      {player:'New England Patriots', outcomeName:'New England Patriots', sport:'NFL', fairProb:0.47, sharpConfirmed:true}
+    ]);
+    assert.ok(fair);
+    assert.equal(fair.fairProb, 0.47);
+    const chargers=A.matchKalshiToFair(A.parseKalshiMarket({
+      ticker:'KXNFLGAME-1-LAR', series_ticker:'KXNFLGAME', title:'Los Angeles R wins',
+      yes_sub_title:'Los Angeles R', yes_ask_dollars:'0.63'
+    }), [
+      {player:'Los Angeles Rams', outcomeName:'Los Angeles Rams', sport:'NFL', fairProb:0.47, event:'Los Angeles Rams vs Seattle Seahawks'}
+    ]);
+    assert.equal(chargers, null);
+  });
+});
+
+describe('Devig, Pick6, and Sleeper EV math', ()=>{
+  it('de-vigs a -145 / +115 two-way with multiplicative and power methods', ()=>{
+    const multi=A.multiplicativeDevig(-145, 115);
+    const power=A.powerDevig(-145, 115);
+    assert.ok(multi.a > 0.55 && multi.a < 0.62);
+    assert.ok(Math.abs(multi.a + multi.b - 1) < 1e-9);
+    assert.ok(power.a > 0.55 && power.a < 0.62);
+    assert.ok(Math.abs(power.a + power.b - 1) < 1e-9);
+    assert.ok(Math.abs(multi.a - power.a) < 0.02);
+    assert.equal(Number(A.fairCents(multi.a).toFixed(1)), Number((multi.a*100).toFixed(1)));
+  });
+
+  it('computes Pick6 per-leg break-even and slip EV from editable multipliers', ()=>{
+    const be=A.pick6PerLegBreakEven(2, 3);
+    assert.equal(Number(be.toFixed(4)), 0.5774);
+    const miss=A.pick6Ev(0.55, 2, 3);
+    const hit=A.pick6Ev(0.60, 2, 3);
+    assert.equal(miss.plusEv, false);
+    assert.equal(hit.plusEv, true);
+    assert.ok(hit.slipEv > 0);
+    assert.equal(A.PICK6_PRESETS[3].multiplier, 6);
+  });
+
+  it('computes Sleeper break-even from a 1.81x per-pick multiplier', ()=>{
+    const be=A.sleeperBreakEven(1.81);
+    assert.equal(Number(be.toFixed(4)), Number((1/1.81).toFixed(4)));
+    const ev=A.sleeperEv(0.58, 1.81);
+    assert.ok(ev.ev > 0);
+    assert.equal(ev.plusEv, true);
+    assert.equal(A.sleeperEv(0.50, 1.81).plusEv, false);
+  });
+});
+
+describe('Odds API sharp-book helpers', ()=>{
+  it('prefers Pinnacle over BetOnline when choosing the fair benchmark book', ()=>{
+    const book=A.pickFairBook([
+      {name:'BetOnline.ag', price:-145},
+      {name:'DraftKings', price:-140},
+      {name:'Pinnacle', price:-138}
+    ]);
+    assert.equal(book.name, 'Pinnacle');
+  });
+
+  it('reads Odds API quota headers without requiring a key', ()=>{
+    const quota=A.oddsApiQuotaFromHeaders({
+      get:(k)=>k==='x-requests-remaining'?'412':k==='x-requests-used'?'88':null
+    });
+    assert.equal(quota.remaining, 412);
+    assert.equal(quota.used, 88);
+    assert.deepEqual(A.ODDS_API_GAME_BOOKS, ['pinnacle','circasports','betonlineag','draftkings','fanduel','kalshi']);
+  });
+});

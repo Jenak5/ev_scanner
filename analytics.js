@@ -334,6 +334,281 @@
     return {verdict, flags:flags.slice(0,4), steam};
   }
 
+  const GRADE_BANDS=[
+    {l:'A+', min:0.08, c:'#00ffaa', bg:'18,255,170'},
+    {l:'A', min:0.06, c:'#10b981', bg:'16,185,129'},
+    {l:'B+', min:0.045, c:'#84cc16', bg:'132,204,22'},
+    {l:'B', min:0.03, c:'#eab308', bg:'234,179,8'},
+    {l:'C', min:0.015, c:'#f97316', bg:'249,115,22'},
+    {l:'D', min:0, c:'#ef4444', bg:'239,68,68'},
+    {l:'F', min:-Infinity, c:'#f43f5e', bg:'244,63,94'}
+  ];
+  const DROP_BADGE={l:'DROP', c:'#94a3b8', bg:'148,163,184', muted:true};
+  const GRADE_RANK={'A+':0,A:1,'B+':2,B:3,C:4,D:5,F:6,DROP:7};
+  const SKEPTIC_DROP_EV=0.20;
+  const PICK6_PRESETS={
+    2:{legs:2, multiplier:3, label:'2-pick · 3x'},
+    3:{legs:3, multiplier:6, label:'3-pick · 6x'},
+    4:{legs:4, multiplier:10, label:'4-pick · 10x'},
+    5:{legs:5, multiplier:20, label:'5-pick · 20x'},
+    6:{legs:6, multiplier:25, label:'6-pick · 25x'}
+  };
+  const KALSHI_HOSTS=[
+    'https://external-api-read.kalshi.com/trade-api/v2',
+    'https://api.elections.kalshi.com/trade-api/v2',
+    'https://external-api.kalshi.com/trade-api/v2'
+  ];
+  const KALSHI_SPORT_SERIES=[
+    {series:'KXNFLGAME', sport:'NFL', category:'Football'},
+    {series:'KXNBAGAME', sport:'NBA', category:'Basketball'},
+    {series:'KXNHLGAME', sport:'NHL', category:'Hockey'},
+    {series:'KXNCAAFGAME', sport:'NCAAF', category:'Football'},
+    {series:'KXNCAAMBGAME', sport:'NCAAB', category:'Basketball'},
+    {series:'KXMLBGAME', sport:'MLB', category:'Baseball'}
+  ];
+  const ODDS_API_GAME_BOOKS=['pinnacle','circasports','betonlineag','draftkings','fanduel','kalshi'];
+  const FAIR_BOOK_PRIORITY=['pinnacle','circasports','circa','bookmaker','betcris','lowvig'];
+
+  function getGrade(ev){
+    const n=Number(ev);
+    if(!isFinite(n))return GRADE_BANDS[GRADE_BANDS.length-1];
+    for(let i=0;i<GRADE_BANDS.length;i++){
+      if(n>=GRADE_BANDS[i].min)return {l:GRADE_BANDS[i].l, c:GRADE_BANDS[i].c, bg:GRADE_BANDS[i].bg};
+    }
+    return GRADE_BANDS[GRADE_BANDS.length-1];
+  }
+  function displayGrade(ev, verdict){
+    if(String(verdict||'').toUpperCase()==='DROP')return Object.assign({}, DROP_BADGE);
+    return getGrade(ev);
+  }
+  function clamp01(p){
+    const n=Number(p);
+    if(!isFinite(n))return null;
+    return Math.min(0.999, Math.max(0.001, n));
+  }
+  function dollarsToCents(v){
+    if(v==null||v==='')return null;
+    const n=Number(v);
+    if(!isFinite(n))return null;
+    if(n>1 && n<=100)return Math.round(n*10)/10;
+    return Math.round(n*1000)/10;
+  }
+  function centsToProb(cents){
+    if(cents==null||cents==='')return null;
+    const n=Number(cents);
+    if(!isFinite(n))return null;
+    return n/100;
+  }
+  function kalshiTakerFeeDollars(priceDollars){
+    const p=Number(priceDollars);
+    if(!isFinite(p) || p<=0 || p>=1)return 0;
+    return 0.07 * p * (1-p);
+  }
+  function kalshiTakerFeeCents(priceCents){
+    const p=centsToProb(priceCents);
+    if(p==null)return null;
+    return kalshiTakerFeeDollars(p)*100;
+  }
+  function kalshiAllInCost(priceCents, feeMode){
+    const p=centsToProb(priceCents);
+    if(p==null)return null;
+    const fee=String(feeMode||'taker').toLowerCase()==='maker'?0:kalshiTakerFeeDollars(p);
+    return p+fee;
+  }
+  function kalshiNetEv(fairProb, priceCents, feeMode){
+    const fair=Number(fairProb);
+    const cost=kalshiAllInCost(priceCents, feeMode);
+    if(!isFinite(fair) || cost==null || cost<=0)return null;
+    const edge=fair-cost;
+    return {
+      fairProb:fair,
+      priceCents:Number(priceCents),
+      feeMode:String(feeMode||'taker').toLowerCase()==='maker'?'maker':'taker',
+      feeCents:String(feeMode||'taker').toLowerCase()==='maker'?0:kalshiTakerFeeCents(priceCents),
+      costCents:cost*100,
+      edgeCents:edge*100,
+      roiPct:(edge/cost)*100,
+      plusEv:edge>0
+    };
+  }
+  function kalshiMaxBuyCents(fairProb, feeMode){
+    const fair=Number(fairProb);
+    if(!isFinite(fair) || fair<=0 || fair>=1)return null;
+    if(String(feeMode||'taker').toLowerCase()==='maker')return Math.floor(fair*1000)/10;
+    let lo=0.01, hi=Math.min(0.99, fair);
+    for(let i=0;i<40;i++){
+      const mid=(lo+hi)/2;
+      const cost=mid+kalshiTakerFeeDollars(mid);
+      if(cost<fair)lo=mid; else hi=mid;
+    }
+    return Math.floor(lo*1000)/10;
+  }
+  function kalshiQuarterKelly(fairProb, priceCents, feeMode, fraction){
+    const ev=kalshiNetEv(fairProb, priceCents, feeMode);
+    if(!ev || ev.costCents<=0 || ev.costCents>=100)return 0;
+    const cost=ev.costCents/100;
+    const full=(fairProb-cost)/(1-cost);
+    const frac=fraction==null?0.25:Number(fraction);
+    return Math.max(0, full*frac);
+  }
+  function multiplicativeDevig(oddsA, oddsB){
+    const a=americanToProb(oddsA), b=americanToProb(oddsB);
+    if(a==null||b==null)return null;
+    const t=a+b;
+    if(t<=0)return null;
+    return {a:a/t, b:b/t, overround:t-1, method:'multiplicative'};
+  }
+  function powerDevig(oddsA, oddsB){
+    const a=americanToProb(oddsA), b=americanToProb(oddsB);
+    if(a==null||b==null)return null;
+    let lo=0.01, hi=8;
+    for(let i=0;i<50;i++){
+      const k=(lo+hi)/2;
+      const s=Math.pow(a,k)+Math.pow(b,k);
+      if(s>1)lo=k; else hi=k;
+    }
+    const k=(lo+hi)/2;
+    const pa=Math.pow(a,k), pb=Math.pow(b,k), t=pa+pb;
+    if(t<=0)return null;
+    return {a:pa/t, b:pb/t, exponent:k, overround:a+b-1, method:'power'};
+  }
+  function fairCents(prob){
+    const p=Number(prob);
+    if(!isFinite(p))return null;
+    return p*100;
+  }
+  function pick6PerLegBreakEven(legs, multiplier){
+    const n=Number(legs), m=Number(multiplier);
+    if(!isFinite(n)||!isFinite(m)||n<1||m<=1)return null;
+    return Math.pow(1/m, 1/n);
+  }
+  function pick6Ev(fairProb, legs, multiplier){
+    const p=Number(fairProb);
+    const be=pick6PerLegBreakEven(legs, multiplier);
+    if(!isFinite(p)||be==null)return null;
+    const slipProb=Math.pow(p, Number(legs));
+    const slipEv=slipProb*Number(multiplier)-1;
+    return {
+      fairProb:p,
+      legs:Number(legs),
+      multiplier:Number(multiplier),
+      perLegBreakEven:be,
+      perLegEdge:p-be,
+      slipProb,
+      slipEv,
+      plusEv:p>be
+    };
+  }
+  function sleeperBreakEven(multiplier){
+    const m=Number(multiplier);
+    if(!isFinite(m)||m<=1)return null;
+    return 1/m;
+  }
+  function sleeperEv(fairProb, multiplier){
+    const p=Number(fairProb);
+    const be=sleeperBreakEven(multiplier);
+    if(!isFinite(p)||be==null)return null;
+    const ev=p*Number(multiplier)-1;
+    return {fairProb:p, multiplier:Number(multiplier), breakEven:be, edge:p-be, ev, plusEv:p>be};
+  }
+  function sportFromKalshiTicker(ticker){
+    const t=String(ticker||'').toUpperCase();
+    const hit=KALSHI_SPORT_SERIES.find(s=>t.indexOf(s.series)===0);
+    return hit?hit.sport:null;
+  }
+  function categoryFromKalshiTicker(ticker){
+    const t=String(ticker||'').toUpperCase();
+    const hit=KALSHI_SPORT_SERIES.find(s=>t.indexOf(s.series)===0);
+    return hit?hit.category:'Sports';
+  }
+  function parseKalshiMarket(raw, extras){
+    extras=extras||{};
+    if(!raw||typeof raw!=='object')return null;
+    const ticker=raw.ticker||raw.market_ticker||'';
+    const series=raw.series_ticker||extras.series||String(ticker).split('-')[0]||'';
+    const yesBid=dollarsToCents(raw.yes_bid_dollars!=null?raw.yes_bid_dollars:raw.yes_bid);
+    const yesAsk=dollarsToCents(raw.yes_ask_dollars!=null?raw.yes_ask_dollars:raw.yes_ask);
+    const noBid=dollarsToCents(raw.no_bid_dollars!=null?raw.no_bid_dollars:raw.no_bid);
+    const noAsk=dollarsToCents(raw.no_ask_dollars!=null?raw.no_ask_dollars:raw.no_ask);
+    const last=dollarsToCents(raw.last_price_dollars!=null?raw.last_price_dollars:raw.last_price);
+    return {
+      ticker,
+      eventTicker:raw.event_ticker||'',
+      seriesTicker:series,
+      title:raw.title||raw.yes_sub_title||ticker,
+      yesLabel:raw.yes_sub_title||'Yes',
+      noLabel:raw.no_sub_title||'No',
+      sport:raw.sport||extras.sport||sportFromKalshiTicker(series||ticker)||'Sports',
+      category:raw.category||extras.category||categoryFromKalshiTicker(series||ticker),
+      yesBid, yesAsk, noBid, noAsk, last,
+      status:raw.status||'',
+      closeTime:raw.close_time||raw.closeTime||'',
+      takerFeeYesCents:yesAsk!=null?kalshiTakerFeeCents(yesAsk):null,
+      takerFeeNoCents:noAsk!=null?kalshiTakerFeeCents(noAsk):null
+    };
+  }
+  function parseKalshiMarkets(payload, extras){
+    const rows=Array.isArray(payload)?payload:(payload&&payload.markets)||[];
+    return rows.map(r=>parseKalshiMarket(r, extras)).filter(Boolean);
+  }
+  function normLoose(s){
+    return String(s||'').toLowerCase().replace(/[^a-z0-9 ]/g,'').replace(/\s+/g,' ').trim();
+  }
+  function kalshiSideMatchesTeam(side, team){
+    const ns=normLoose(side), nt=normLoose(team);
+    if(!ns||!nt)return false;
+    if(ns===nt)return true;
+    if(ns.length>=6 && (nt===ns || nt.indexOf(ns+' ')===0))return true;
+    const ls=ns.split(' ').pop(), lt=nt.split(' ').pop();
+    return ls.length>3 && lt.length>3 && ls===lt;
+  }
+  function matchKalshiToFair(market, fairs){
+    if(!market)return null;
+    let best=null;
+    (fairs||[]).forEach(row=>{
+      if(!row)return;
+      if(row.sport && market.sport && row.sport!==market.sport && row.sport!=='MIX')return;
+      const labels=[row.player, row.outcomeName, row.homeTeam, row.awayTeam];
+      const hit=labels.some(lbl=>kalshiSideMatchesTeam(market.yesLabel, lbl) || kalshiSideMatchesTeam(market.title, lbl));
+      if(!hit)return;
+      if(!best || (row.sharpConfirmed && !best.sharpConfirmed) || (row.fairProb!=null && best.fairProb==null))best=row;
+    });
+    return best;
+  }
+  function pickFairBook(books){
+    const list=books||[];
+    for(let i=0;i<FAIR_BOOK_PRIORITY.length;i++){
+      const key=FAIR_BOOK_PRIORITY[i];
+      const hit=list.find(b=>{
+        const n=String(b.book||b.name||b.key||'').toLowerCase().replace(/\s+/g,'');
+        return n===key || n.indexOf(key)>=0;
+      });
+      if(hit)return hit;
+    }
+    return null;
+  }
+  function oddsApiGameQuery(apiKey){
+    return {
+      bookmakers: ODDS_API_GAME_BOOKS.join(','),
+      markets: 'h2h,spreads,totals',
+      oddsFormat: 'american',
+      regionsHint: 'eu+us+us_ex',
+      creditCostPerSport: 3
+    };
+  }
+  function oddsApiQuotaFromHeaders(headers){
+    if(!headers)return {remaining:null, used:null};
+    const get=typeof headers.get==='function'
+      ? (k)=>headers.get(k)
+      : (k)=>headers[k]||headers[k.toLowerCase()]||null;
+    const remaining=get('x-requests-remaining');
+    const used=get('x-requests-used');
+    return {
+      remaining: remaining==null||remaining===''?null:Number(remaining),
+      used: used==null||used===''?null:Number(used)
+    };
+  }
+
   const api={
     LEAK_BUCKET_MIN_N,
     LEAK_ALERT_MIN_GRADED,
@@ -354,7 +629,40 @@
     evaluateSteamGuard,
     applySteamToSkeptic,
     parseSpreadLine,
-    parseTotalLine
+    parseTotalLine,
+    GRADE_BANDS,
+    DROP_BADGE,
+    GRADE_RANK,
+    SKEPTIC_DROP_EV,
+    PICK6_PRESETS,
+    KALSHI_HOSTS,
+    KALSHI_SPORT_SERIES,
+    ODDS_API_GAME_BOOKS,
+    FAIR_BOOK_PRIORITY,
+    getGrade,
+    displayGrade,
+    dollarsToCents,
+    centsToProb,
+    kalshiTakerFeeDollars,
+    kalshiTakerFeeCents,
+    kalshiAllInCost,
+    kalshiNetEv,
+    kalshiMaxBuyCents,
+    kalshiQuarterKelly,
+    multiplicativeDevig,
+    powerDevig,
+    fairCents,
+    pick6PerLegBreakEven,
+    pick6Ev,
+    sleeperBreakEven,
+    sleeperEv,
+    sportFromKalshiTicker,
+    parseKalshiMarket,
+    parseKalshiMarkets,
+    matchKalshiToFair,
+    pickFairBook,
+    oddsApiGameQuery,
+    oddsApiQuotaFromHeaders
   };
   if(typeof module!=='undefined' && module.exports)module.exports=api;
   root.EVAnalytics=api;
