@@ -11,16 +11,9 @@ function americanToProb(odds){return odds>0?100/(odds+100):Math.abs(odds)/(Math.
 function americanToDecimal(odds){return odds>0?1+odds/100:1+100/Math.abs(odds)}
 function probToAmerican(p){if(p<=0||p>=1)return 0;return p>=.5?Math.round(-100*p/(1-p)):Math.round(100*(1-p)/p)}
 function fmtOdds(n){if(n==null||n==='')return '—';return (n>0?'+':'')+n}
-function getGrade(ev){
-  if(ev>=.2)return{l:'A+',c:'#00ffaa',bg:'18,255,170'};
-  if(ev>=.12)return{l:'A',c:'#10b981',bg:'16,185,129'};
-  if(ev>=.08)return{l:'B+',c:'#84cc16',bg:'132,204,22'};
-  if(ev>=.05)return{l:'B',c:'#eab308',bg:'234,179,8'};
-  if(ev>=.02)return{l:'C',c:'#f97316',bg:'249,115,22'};
-  if(ev>=0)return{l:'D',c:'#ef4444',bg:'239,68,68'};
-  return{l:'F',c:'#f43f5e',bg:'244,63,94'}
-}
-const GR={'A+':0,A:1,'B+':2,B:3,C:4,D:5,F:6};
+function getGrade(ev){return EVAnalytics.getGrade(ev)}
+function displayGrade(edge){return EVAnalytics.displayGrade(edge&&edge.ev, edge&&edge.verdict)}
+const GR=EVAnalytics.GRADE_RANK;
 function median(arr){
   const a=arr.filter(n=>n!=null&&!isNaN(n)).slice().sort((x,y)=>x-y);
   if(!a.length)return null;
@@ -67,7 +60,8 @@ const MODEL_CONFIG={
   americanfootball_nfl:{scale:8,hca:1.8,spreadStd:13.5,totalStd:10},
   americanfootball_ncaaf:{scale:10,hca:2.5,spreadStd:16,totalStd:14}
 };
-const SHARP_BOOKS=['pinnacle','circa','bookmaker','betcris','lowvig','betonlineag','betonline'];
+const SHARP_BOOKS=['pinnacle','circa','circasports','bookmaker','betcris','lowvig'];
+const TARGET_BOOKS=['betonlineag','betonline','kalshi'];
 const SPORTS_MAP={
   basketball_nba:{name:'NBA',e:'🏀',c:'#ff6b35',props:['player_points','player_rebounds','player_assists','player_threes','player_blocks','player_steals','player_turnovers','player_points_rebounds_assists'],gameMarkets:['h2h','spreads','totals']},
   basketball_ncaab:{name:'NCAAB',e:'🏀',c:'#ff9e44',props:['player_points','player_rebounds','player_assists','player_threes'],gameMarkets:['h2h','spreads','totals']},
@@ -106,13 +100,21 @@ let SCOREBOARD={};
 let S={
   tab:'scan',apiKey:'',sharpKey:'',oddsProvider:'espn',bankroll:100,kellyMult:.25,scanning:false,scanProgress:0,scanStatus:'',
   edges:[],results:[],slips:[{name:'Slip 1',legs:[]}],activeSlip:0,filterSport:'ALL',sortBy:'ev',
-  expandedIdx:null,minGrade:'B+',filterSource:'ALL',filterVerdict:'ALL',
+  expandedIdx:null,minGrade:'B+',filterSource:'ALL',filterVerdict:'KEEP',filterTarget:'ALL',
   selectedSports:CORE_SPORTS.slice(),includeOtherSports:false,scanMode:'quick',
   autoRefresh:false,autoMins:30,creditsRemaining:null,creditsUsed:null,
   pricedAt:null,pricingNote:'',snapshotMeta:null,sampleMode:false,
   matchups:[],pipeline:'idle',resolvingParlay:null,editingSlipLeg:null,
   blendModel:true,manualNotes:{},injuryStatus:'',newsStatus:'',standingsStatus:'',
-  steamEnabled:true,steamCents:5,steamPoints:2
+  steamEnabled:true,steamCents:5,steamPoints:2,
+  kalshiMarkets:[],kalshiStatus:'',kalshiSource:'',kalshiLoading:false,kalshiError:'',
+  pick6Edges:[],pick6Status:'',
+  calc:{
+    book:'BetOnline', oddsA:'-145', oddsB:'+115', side:'A',
+    kalshiCents:'52', feeMode:'taker',
+    pick6Legs:3, pick6Mult:6,
+    sleeperMult:'1.81'
+  }
 };
 let autoTimer=null;
 let OPEN_SNAPSHOTS={};
@@ -126,7 +128,8 @@ function save(){
       autoMins:S.autoMins,blendModel:S.blendModel,manualNotes:S.manualNotes,matchups:S.matchups,
       pricedAt:S.pricedAt,pricingNote:S.pricingNote,creditsRemaining:S.creditsRemaining,
       snapshotMeta:S.snapshotMeta,sampleMode:S.sampleMode,
-      steamEnabled:S.steamEnabled,steamCents:S.steamCents,steamPoints:S.steamPoints
+      steamEnabled:S.steamEnabled,steamCents:S.steamCents,steamPoints:S.steamPoints,
+      creditsUsed:S.creditsUsed,calc:S.calc
     }));
     localStorage.setItem('evpro5_opens',JSON.stringify(OPEN_SNAPSHOTS||{}));
   }catch(e){}
@@ -153,6 +156,8 @@ function load(){
     S.steamEnabled=d.steamEnabled!==false;
     S.steamCents=d.steamCents!=null?Number(d.steamCents):5;
     S.steamPoints=d.steamPoints!=null?Number(d.steamPoints):2;
+    if(d.creditsUsed!=null)S.creditsUsed=d.creditsUsed;
+    if(d.calc&&typeof d.calc==='object')S.calc=Object.assign({},S.calc,d.calc);
     }
   }catch(e){}
   try{OPEN_SNAPSHOTS=JSON.parse(localStorage.getItem('evpro5_opens')||'{}')||{}}catch(e){OPEN_SNAPSHOTS={}}
@@ -183,6 +188,9 @@ function bookKey(name){
   return n;
 }
 function isSharpBook(name){return SHARP_BOOKS.includes(bookKey(name))}
+function isTargetBook(name){return TARGET_BOOKS.includes(bookKey(name))}
+function isBetOnline(name){const k=bookKey(name);return k==='betonlineag'||k==='betonline'}
+function isKalshiBook(name){return bookKey(name)==='kalshi'}
 function dedupBookmakers(bookmakers){
   const seen={};
   return (bookmakers||[]).filter(bk=>{
@@ -214,12 +222,14 @@ function fairFromSharpOrMedian(outcomeBooks){
   const sharpImplied={};
   let sharpOk=true,sharpName='';
   keys.forEach(k=>{
-    const sharp=(outcomeBooks[k]||[]).find(b=>isSharpBook(b.book||b.name));
+    const books=outcomeBooks[k]||[];
+    const sharp=EVAnalytics.pickFairBook(books) || books.find(b=>isSharpBook(b.book||b.name));
     if(!sharp||sharp.price==null)sharpOk=false;
     else{sharpImplied[k]=americanToProb(sharp.price);sharpName=sharp.book||sharp.name}
   });
   if(sharpOk){
-    return{fair:deVig(sharpImplied),source:'sharp',sourceLabel:(sharpName||'Sharp')+' no-vig',bookCount:Math.max(...keys.map(k=>outcomeBooks[k].length))};
+    const pin=/pinnacle/i.test(sharpName);
+    return{fair:deVig(sharpImplied),source:'sharp',sourceLabel:(pin?'Pinnacle':(sharpName||'Sharp'))+' no-vig',bookCount:Math.max(...keys.map(k=>outcomeBooks[k].length))};
   }
   const medianImplied={};
   keys.forEach(k=>{
@@ -448,7 +458,7 @@ function skepticPass(edge){
   const inj=relevantInjuries(edge);
   const modelGap=(edge.modelProb!=null)?Math.abs(edge.modelProb-edge.marketFair):0;
 
-  if(edge.ev>=0.20){flags.push('Suspiciously large edge — possible stale or mismatched feed');verdict='DROP'}
+  if(edge.ev>=EVAnalytics.SKEPTIC_DROP_EV){flags.push('Suspiciously large edge — possible stale or mismatched feed');verdict='DROP'}
   if(inj.playerHit.some(r=>/out|injured reserve|ir|suspension/i.test(r.status))){
     flags.push('Active injury alert: '+inj.playerHit[0].player+' is '+inj.playerHit[0].status);
     verdict='DROP';
@@ -516,7 +526,7 @@ function applySkeptic(edges){
     const steamed=attachSteam(e);
     const s=skepticPass(steamed);
     const merged=EVAnalytics.applySteamToSkeptic(s.verdict,s.flags,steamed.steam);
-    return Object.assign({},steamed,{verdict:merged.verdict,skepticFlags:merged.flags,grade:e.grade&&e.grade.l?e.grade:getGrade(e.ev||0)});
+    return Object.assign({},steamed,{verdict:merged.verdict,skepticFlags:merged.flags,grade:getGrade(e.ev||0)});
   });
 }
 
@@ -524,10 +534,20 @@ function applySkeptic(edges){
 // ODDS API HELPERS
 // ═══════════════════════════════════════════════════════════════
 function captureCredits(res){
-  const rem=res.headers.get('x-requests-remaining');
-  const used=res.headers.get('x-requests-used');
-  if(rem!=null)S.creditsRemaining=Number(rem);
-  if(used!=null)S.creditsUsed=Number(used);
+  const quota=EVAnalytics.oddsApiQuotaFromHeaders(res.headers);
+  if(quota.remaining!=null && !isNaN(quota.remaining))S.creditsRemaining=quota.remaining;
+  if(quota.used!=null && !isNaN(quota.used))S.creditsUsed=quota.used;
+}
+function oddsApiQuotaLabel(){
+  if(S.creditsRemaining==null && S.creditsUsed==null)return '';
+  const left=S.creditsRemaining!=null?S.creditsRemaining+' left':'— left';
+  const used=S.creditsUsed!=null?S.creditsUsed+' used':'';
+  return 'Odds API credits: '+left+(used?' · '+used:'');
+}
+function oddsApiUrl(path, params){
+  const q=Object.assign({apiKey:S.apiKey}, params||{});
+  const qs=Object.keys(q).filter(k=>q[k]!=null&&q[k]!=='').map(k=>encodeURIComponent(k)+'='+encodeURIComponent(q[k])).join('&');
+  return 'https://api.the-odds-api.com/v4'+path+'?'+qs;
 }
 async function oddsGet(url){
   const res=await fetch(url);
@@ -597,6 +617,8 @@ function buildGameEdges(game,sportKey,modelResult){
         const books=dedupBooks(oc.books.map(b=>({name:b.book,price:b.price})));
         if(!books.length)return;
         const best=books.reduce((a,b)=>americanToProb(b.price)<americanToProb(a.price)?b:a,books[0]);
+        const betonline=books.find(b=>isBetOnline(b.name));
+        const kalshi=books.find(b=>isKalshiBook(b.name));
         recordSideSnapshot(game.id,mktKey,oc.name,best.price,oc.point,null,null,'odds-scan');
         const bestProb=americanToProb(best.price);
         let marketFair=priced.fair[ok];
@@ -616,7 +638,7 @@ function buildGameEdges(game,sportKey,modelResult){
         const blended=blendFair(marketFair,modelProb);
         const fair=blended.fair;
         const ev=calcEv(fair,bestProb);
-        if(ev<.02||fair<.05)return;
+        if(ev<.015||fair<.05)return;
         const k=kellyF(fair,bestProb,S.kellyMult);
         let direction=oc.name,line=oc.point!=null?oc.point:'',displayName=(game.home_team||'TBD')+' vs '+(game.away_team||'TBD');
         if(oc.name==='Over'||oc.name==='Under')direction=oc.name.toUpperCase();
@@ -634,7 +656,12 @@ function buildGameEdges(game,sportKey,modelResult){
           allBooks:books,bookCount:books.length,event:(game.home_team||'TBD')+' vs '+(game.away_team||'TBD'),
           homeTeam:game.home_team,awayTeam:game.away_team,eventId:game.id,commenceTime:game.commence_time,
           time:fmtTime(game.commence_time),source,pricingSource:priced.source,pricingLabel:priced.sourceLabel,
-          pricedAt:S.pricedAt,sharpConfirmed:priced.source==='sharp'
+          pricedAt:S.pricedAt,sharpConfirmed:priced.source==='sharp',
+          betonlinePrice:betonline?betonline.price:null,
+          betonlineEv:betonline?calcEv(fair,americanToProb(betonline.price)):null,
+          kalshiPrice:kalshi?kalshi.price:null,
+          kalshiCents:kalshi?Math.round(americanToProb(kalshi.price)*1000)/10:null,
+          kalshiEv:kalshi?calcEv(fair,americanToProb(kalshi.price)):null
         };
         if(modelResult){
           edge.homeRating=modelResult.homeRating;edge.awayRating=modelResult.awayRating;
@@ -988,7 +1015,11 @@ async function runFullScan(opts){
         S.scanStatus='Analyst: pricing '+sport.name+' game markets...';
         S.scanProgress=(si/sportKeys.length)*100;render();
         try{
-          const oddsUrl='https://api.the-odds-api.com/v4/sports/'+sportKey+'/odds?apiKey='+encodeURIComponent(S.apiKey)+'&regions=us,eu&markets=h2h,spreads,totals&oddsFormat=american';
+          const oddsUrl=oddsApiUrl('/sports/'+sportKey+'/odds',{
+            bookmakers:EVAnalytics.ODDS_API_GAME_BOOKS.join(','),
+            markets:'h2h,spreads,totals',
+            oddsFormat:'american'
+          });
           const games=await oddsGet(oddsUrl);
           if(Array.isArray(games)){
             games.forEach(game=>{
@@ -998,20 +1029,24 @@ async function runFullScan(opts){
             });
           }
           if(S.scanMode==='deep' && sport.props && sport.props.length){
-            const eventsUrl='https://api.the-odds-api.com/v4/sports/'+sportKey+'/events?apiKey='+encodeURIComponent(S.apiKey);
+            const eventsUrl=oddsApiUrl('/sports/'+sportKey+'/events');
             const events=await oddsGet(eventsUrl);
             const upcoming=(events||[]).filter(e=>new Date(e.commence_time).getTime()>Date.now()).slice(0,6);
             for(let ei=0;ei<upcoming.length;ei++){
               const event=upcoming[ei];
               S.scanStatus='Deep scan props: '+sport.name+' '+event.away_team+' @ '+event.home_team;
               render();
-              const propsUrl='https://api.the-odds-api.com/v4/sports/'+sportKey+'/events/'+event.id+'/odds?apiKey='+encodeURIComponent(S.apiKey)+'&regions=us&markets='+sport.props.join(',')+'&oddsFormat=american';
+              const propsUrl=oddsApiUrl('/sports/'+sportKey+'/events/'+event.id+'/odds',{
+                bookmakers:'pinnacle,betonlineag,draftkings,fanduel',
+                markets:sport.props.join(','),
+                oddsFormat:'american'
+              });
               const propsData=await oddsGet(propsUrl);
               if(propsData)allEdges=allEdges.concat(buildPropEdges(propsData,event,sportKey));
               await new Promise(r=>setTimeout(r,250));
             }
           }
-        }catch(e){console.log('Sport error',e)}
+        }catch(e){S.scanStatus='Odds API sport pull failed for '+sport.name+'. Continuing…';}
       }
     }
   }catch(e){
@@ -1037,10 +1072,11 @@ async function runFullScan(opts){
   }else if(provider==='sharpapi'){
     S.pricingNote='SharpAPI multi-book consensus (free tier is DraftKings + FanDuel, ~60s delay)';
   }else{
-    S.pricingNote=allEdges.some(e=>e.pricingSource==='sharp')?'Sharp-book no-vig when Pinnacle/sharp prices are present, otherwise de-vigged multi-book median':'De-vigged multi-book median (no sharp book in this pull)';
+    S.pricingNote=allEdges.some(e=>e.pricingSource==='sharp')?'Pinnacle no-vig when present, otherwise de-vigged multi-book median. Target books: BetOnline and Kalshi.':'De-vigged multi-book median (no Pinnacle in this pull)';
   }
-  S.scanStatus='Found '+allEdges.length+' edges · '+keep+' KEEP after Skeptic Pass · '+providerLabel(provider)+(S.creditsRemaining!=null && provider!=='espn'?' · '+S.creditsRemaining+' remaining':'');
+  S.scanStatus='Found '+allEdges.length+' edges · '+keep+' KEEP after Skeptic Pass · '+providerLabel(provider)+(provider==='oddsapi' && oddsApiQuotaLabel()?' · '+oddsApiQuotaLabel():(S.creditsRemaining!=null && provider!=='espn'?' · '+S.creditsRemaining+' remaining':''));
   S.snapshotMeta={generatedAt:S.pricedAt,source:provider==='espn'?'espn-free-scan':'live-scan'};
+  if(S.kalshiMarkets.length)S.kalshiMarkets=S.kalshiMarkets.map(enrichKalshiMarket);
   save();render();
 }
 
@@ -1153,6 +1189,8 @@ function getFilteredSorted(){
   let filtered=S.filterSport==='ALL'?S.edges:S.edges.filter(e=>e.sport===S.filterSport);
   if(S.filterSource!=='ALL')filtered=filtered.filter(e=>e.source===S.filterSource||e.pricingSource===S.filterSource);
   if(S.filterVerdict!=='ALL')filtered=filtered.filter(e=>e.verdict===S.filterVerdict);
+  if(S.filterTarget==='BETONLINE')filtered=filtered.filter(e=>e.betonlinePrice!=null || isBetOnline(e.bestBook));
+  if(S.filterTarget==='KALSHI')filtered=filtered.filter(e=>e.kalshiPrice!=null || isKalshiBook(e.bestBook));
   return [...filtered].sort((a,b)=>S.sortBy==='ev'?b.ev-a.ev:S.sortBy==='kelly'?b.kelly-a.kelly:b.fairProb-a.fairProb);
 }
 function toggleSlip(idx){
@@ -1311,7 +1349,11 @@ async function captureClosingLines(){
     const sports=[...new Set(pending.map(r=>r.sportKey).filter(Boolean))];
     const cache={};
     for(const sportKey of sports){
-      const url='https://api.the-odds-api.com/v4/sports/'+sportKey+'/odds?apiKey='+encodeURIComponent(S.apiKey)+'&regions=us,eu&markets=h2h,spreads,totals&oddsFormat=american';
+      const url=oddsApiUrl('/sports/'+sportKey+'/odds',{
+        bookmakers:EVAnalytics.ODDS_API_GAME_BOOKS.join(','),
+        markets:'h2h,spreads,totals',
+        oddsFormat:'american'
+      });
       cache[sportKey]=await oddsGet(url)||[];
     }
     pending.forEach(r=>{
@@ -1425,6 +1467,216 @@ function loadSampleGrader(){
   save();S.tab='track';render();
 }
 
+function kalshiFairPool(){
+  return (S.edges||[]).filter(e=>e && e.fairProb!=null);
+}
+function enrichKalshiMarket(market){
+  const fairRow=EVAnalytics.matchKalshiToFair(market, kalshiFairPool());
+  const fairProb=fairRow?fairRow.fairProb:null;
+  const yesEv=fairProb!=null && market.yesAsk!=null?EVAnalytics.kalshiNetEv(fairProb, market.yesAsk, 'taker'):null;
+  const noFair=fairProb!=null?1-fairProb:null;
+  const noEv=noFair!=null && market.noAsk!=null?EVAnalytics.kalshiNetEv(noFair, market.noAsk, 'taker'):null;
+  return Object.assign({}, market, {
+    fairProb, fairLabel:fairRow?(fairRow.pricingLabel||fairRow.bestBook||'Scan fair'):'',
+    matchedName:fairRow?(fairRow.player||fairRow.outcomeName):'',
+    yesEv, noEv
+  });
+}
+async function fetchKalshiJson(url){
+  const res=await fetch(url,{cache:'no-store'});
+  if(!res.ok){
+    const err=new Error('HTTP '+res.status);
+    err.status=res.status;
+    throw err;
+  }
+  return res.json();
+}
+async function loadKalshiSnapshot(){
+  const snap=await fetchKalshiJson('data/kalshi_sports.json');
+  const parsed=EVAnalytics.parseKalshiMarkets(snap).map(enrichKalshiMarket);
+  S.kalshiMarkets=parsed;
+  S.kalshiSource='snapshot';
+  S.kalshiError='Kalshi public API blocks browser CORS from this static page (verified on external-api-read, api.elections, and external-api hosts).';
+  S.kalshiStatus='Showing a same-origin Kalshi sports snapshot so this tab stays usable. Calculator still works. '+
+    (S.apiKey?'Odds API Kalshi prices can also be matched after a scan.':'Add an Odds API key in SET to price Kalshi against Pinnacle after SCAN NOW.')+
+    (snap.generatedAt?' Snapshot '+fmtTime(snap.generatedAt)+'.':'');
+}
+async function tryLiveKalshiFetch(){
+  const hosts=EVAnalytics.KALSHI_HOSTS;
+  let live=null, lastErr='';
+  for(let h=0;h<hosts.length && !live;h++){
+    const host=hosts[h];
+    try{
+      const spec=EVAnalytics.KALSHI_SPORT_SERIES[0];
+      const url=host+'/markets?series_ticker='+encodeURIComponent(spec.series)+'&status=open&limit=1&mve_filter=exclude';
+      const probe=await fetchKalshiJson(url);
+      if(!probe)continue;
+      const collected=[];
+      for(let i=0;i<EVAnalytics.KALSHI_SPORT_SERIES.length;i++){
+        const row=EVAnalytics.KALSHI_SPORT_SERIES[i];
+        const data=await fetchKalshiJson(host+'/markets?series_ticker='+encodeURIComponent(row.series)+'&status=open&limit=20&mve_filter=exclude');
+        collected.push.apply(collected, EVAnalytics.parseKalshiMarkets(data, row));
+      }
+      live=collected;
+      S.kalshiSource='live:'+host;
+    }catch(e){
+      lastErr=(e && e.message)||'Failed to fetch';
+    }
+  }
+  if(live && live.length){
+    S.kalshiMarkets=live.map(enrichKalshiMarket);
+    S.kalshiStatus='Live Kalshi sports markets: '+S.kalshiMarkets.length+' contracts from the public read API.';
+    S.kalshiError='';
+    return true;
+  }
+  S.kalshiError='Live Kalshi fetch failed ('+(lastErr||'CORS / Failed to fetch')+'). Snapshot and calculator stay available.';
+  return false;
+}
+async function loadKalshiSports(force, tryLive){
+  if(S.kalshiLoading)return;
+  if(!force && S.kalshiMarkets.length)return;
+  S.kalshiLoading=true;S.kalshiError='';S.kalshiStatus='Loading Kalshi sports markets…';render();
+  try{
+    if(tryLive){
+      const liveOk=await tryLiveKalshiFetch();
+      if(!liveOk)await loadKalshiSnapshot();
+    }else{
+      await loadKalshiSnapshot();
+    }
+  }catch(e){
+    S.kalshiMarkets=[];
+    S.kalshiSource='none';
+    S.kalshiError='Kalshi snapshot could not be loaded.';
+    S.kalshiStatus='Use CALC to price a contract by hand.';
+  }
+  S.kalshiMarkets=(S.kalshiMarkets||[]).map(enrichKalshiMarket);
+  S.kalshiLoading=false;
+  render();
+}
+function priceKalshiInCalculator(idx, side){
+  const m=(S.kalshiMarkets||[])[idx];
+  if(!m)return;
+  const cents=side==='NO'?m.noAsk:m.yesAsk;
+  S.calc.kalshiCents=cents!=null?String(cents):S.calc.kalshiCents;
+  if(m.fairProb!=null){
+    const p=side==='NO'?1-m.fairProb:m.fairProb;
+    const american=probToAmerican(p);
+    S.calc.oddsA=String(american);
+    S.calc.oddsB=String(probToAmerican(1-p));
+    S.calc.side='A';
+    S.calc.book='Pinnacle / scan fair';
+  }
+  S.tab='calc';
+  save();render();
+}
+function parseOddsInput(v){
+  const n=parseInt(String(v||'').replace('+','').replace('−','-'),10);
+  return isNaN(n)||n===0?null:n;
+}
+function calcFairPair(){
+  const a=parseOddsInput(S.calc.oddsA), b=parseOddsInput(S.calc.oddsB);
+  if(a==null||b==null)return null;
+  const multi=EVAnalytics.multiplicativeDevig(a,b);
+  const power=EVAnalytics.powerDevig(a,b);
+  if(!multi||!power)return null;
+  const side=S.calc.side==='B'?'b':'a';
+  return {aOdds:a,bOdds:b,multi,power,side,fairMulti:multi[side],fairPower:power[side]};
+}
+function setCalcField(key, value){
+  S.calc[key]=value;
+  if(key==='pick6Legs'){
+    const preset=EVAnalytics.PICK6_PRESETS[Number(value)];
+    if(preset)S.calc.pick6Mult=preset.multiplier;
+  }
+  save();render();
+}
+function buildPick6PropEdges(propsData, event, sportKey){
+  const sport=SPORTS_MAP[sportKey];
+  const books=dedupBookmakers(propsData.bookmakers||[]);
+  const pick6=books.find(b=>bookKey(b.key||b.title)==='pick6' || /pick6/i.test(b.title||b.key||''));
+  const sharp=books.find(b=>/pinnacle/i.test(b.key||b.title||'')) || books.find(b=>isSharpBook(b.key||b.title));
+  if(!pick6)return[];
+  const edges=[];
+  (pick6.markets||[]).forEach(mkt=>{
+    (mkt.outcomes||[]).forEach(o=>{
+      if(o.name!=='Over' && o.name!=='Under')return;
+      const player=o.description||'Unknown';
+      let fair=null, pricingLabel='Pick6 implied';
+      if(sharp){
+        const sm=(sharp.markets||[]).find(m=>m.key===mkt.key);
+        const same=(sm&&sm.outcomes||[]).filter(x=>x.description===player && (o.point==null||x.point===o.point));
+        const over=same.find(x=>x.name==='Over'), under=same.find(x=>x.name==='Under');
+        if(over&&under){
+          const dv=EVAnalytics.multiplicativeDevig(over.price, under.price);
+          if(dv){fair=o.name==='Over'?dv.a:dv.b; pricingLabel='Pinnacle no-vig vs Pick6'}
+        }
+      }
+      if(fair==null)return;
+      const price=o.price!=null?o.price:-110;
+      const bookProb=americanToProb(price);
+      const ev=calcEv(fair, bookProb);
+      if(ev<0.015)return;
+      const k=kellyF(fair, bookProb, S.kellyMult);
+      edges.push({
+        player, sport:sport.name, sportEmoji:sport.e, sportColor:sport.c, sportKey,
+        stat:formatMarket(mkt.key), marketKey:mkt.key, outcomeName:o.name, line:o.point!=null?o.point:'',
+        direction:o.name.toUpperCase(), fairProb:fair, marketFair:fair, bookProb, bestBook:'DraftKings Pick6',
+        bestPrice:price, ev, grade:getGrade(ev), kelly:k*100, wager:Math.round(S.bankroll*k*100)/100,
+        allBooks:[{name:'DraftKings Pick6', price}], bookCount:1, event:event.away_team+' vs '+event.home_team,
+        homeTeam:event.home_team, awayTeam:event.away_team, eventId:event.id, commenceTime:event.commence_time,
+        time:fmtTime(event.commence_time), source:'pick6', pricingSource:sharp?'sharp':'consensus',
+        pricingLabel, pricedAt:S.pricedAt, sharpConfirmed:!!sharp
+      });
+    });
+  });
+  return edges;
+}
+async function runPick6PropsScan(){
+  if(!S.apiKey){
+    S.pick6Status='Save an Odds API key in SET before the on-demand Pick6 props scan.';
+    render();return;
+  }
+  S.pick6Status='Scanning DraftKings Pick6 props (us_dfs, on demand)…';
+  S.pick6Edges=[];render();
+  const sportKeys=scanSportKeys();
+  const edges=[];
+  try{
+    for(let si=0;si<sportKeys.length;si++){
+      const sportKey=sportKeys[si], sport=SPORTS_MAP[sportKey];
+      if(!sport||!sport.props||!sport.props.length)continue;
+      S.pick6Status='Pick6 props: '+sport.name+'…';render();
+      const events=await oddsGet(oddsApiUrl('/sports/'+sportKey+'/events'))||[];
+      const upcoming=events.filter(e=>new Date(e.commence_time).getTime()>Date.now()).slice(0,4);
+      for(let ei=0;ei<upcoming.length;ei++){
+        const event=upcoming[ei];
+        const propsUrl=oddsApiUrl('/sports/'+sportKey+'/events/'+event.id+'/odds',{
+          bookmakers:'pick6,pinnacle',
+          markets:sport.props.join(','),
+          oddsFormat:'american'
+        });
+        const propsData=await oddsGet(propsUrl);
+        if(!propsData)continue;
+        buildPick6PropEdges(propsData, event, sportKey).forEach(e=>edges.push(e));
+        await new Promise(r=>setTimeout(r,200));
+      }
+    }
+    S.pick6Edges=applySkeptic(edges);
+    const keepIds={};
+    S.edges.forEach(e=>{keepIds[edgeId(e)]=true});
+    S.pick6Edges.forEach(e=>{if(!keepIds[edgeId(e)])S.edges.push(e)});
+    S.edges.sort((a,b)=>b.ev-a.ev);
+    S.pick6Status='Pick6 on-demand scan found '+S.pick6Edges.length+' props. '+oddsApiQuotaLabel();
+  }catch(e){
+    S.pick6Status='Pick6 scan failed: '+((e&&e.message)||e)+'. Game-market scan and calculator still work.';
+  }
+  save();render();
+}
+function renderQuotaChip(){
+  if(activeProvider()!=='oddsapi' && S.creditsRemaining==null)return '';
+  if(S.creditsRemaining==null && S.creditsUsed==null)return '<div class="quota-chip">Odds API quota appears after the first keyed request.</div>';
+  return '<div class="quota-chip">'+esc(oddsApiQuotaLabel()||('Odds API credits: '+(S.creditsRemaining!=null?S.creditsRemaining+' remaining':'—')))+'</div>';
+}
+
 function saveManualNote(key,val){S.manualNotes[key]=val;save()}
 function toggleSport(key){
   if(S.selectedSports.includes(key))S.selectedSports=S.selectedSports.filter(k=>k!==key);
@@ -1472,11 +1724,11 @@ function render(){
   const dropN=S.edges.filter(e=>e.verdict==='DROP').length;
   let h='';
 
-  h+='<div class="hdr"><div><div class="logo-sub">SCOUT · ANALYST · SKEPTIC · SLIP · GRADE</div><div class="logo"><span class="logo-ev">+EV Scanner</span> <span style="color:var(--muted);font-size:14px;font-weight:500">v5</span></div></div>';
+  h+='<div class="hdr"><div><div class="logo-sub">SCOUT · KALSHI · CALC · SLIP · GRADE</div><div class="logo"><span class="logo-ev">+EV Scanner</span> <span style="color:var(--muted);font-size:14px;font-weight:500">v5</span></div></div>';
   h+='<div class="tabs">';
-  [['scan','SCOUT'],['slip','SLIP'],['track','GRADE'],['set','SET']].forEach(([k,l])=>{
+  [['scan','SCOUT'],['kalshi','KALSHI'],['calc','CALC'],['slip','SLIP'],['track','GRADE'],['set','SET']].forEach(([k,l])=>{
     const badge=k==='slip'&&curLegs().length?' ('+curLegs().length+')':'';
-    h+='<button class="tab'+(S.tab===k?' on':'')+'" onclick="S.tab=\''+k+'\';render()">'+l+badge+'</button>';
+    h+='<button class="tab'+(S.tab===k?' on':'')+'" onclick="S.tab=\''+k+'\';'+(k==='kalshi'?'loadKalshiSports(false,false);':'')+'render()">'+l+badge+'</button>';
   });
   h+='</div></div>';
 
@@ -1509,6 +1761,11 @@ function render(){
     h+=(S.scanning?'RUNNING SCOUT → ANALYST → SKEPTIC...':'SCAN NOW')+'</button>';
     h+='<div class="btn-row"><button class="sm-btn" onclick="loadSnapshot()">LOAD LATEST SNAPSHOT</button><button class="sm-btn" onclick="S.scanMode=S.scanMode===\'deep\'?\'quick\':\'deep\';save();render()">'+(S.scanMode==='deep'?'DEEP SCAN: ON':'DEEP SCAN: OFF')+'</button></div>';
     h+='<button class="sm-btn" style="width:100%;margin-top:8px" onclick="refreshPublicScout()">REFRESH INJURY / NEWS CHECKS</button>';
+    if(activeProvider()==='oddsapi'){
+      h+=renderQuotaChip();
+      h+='<button class="sm-btn" style="width:100%;margin-top:8px" onclick="runPick6PropsScan()">SCAN PICK6 PROPS (ON DEMAND)</button>';
+      if(S.pick6Status)h+='<div class="note" style="margin-top:6px">'+esc(S.pick6Status)+'</div>';
+    }
 
     h+='<div class="toggle"><div><div class="lbl" style="margin:0">AUTO-REFRESH</div><div class="note">'+(activeProvider()==='espn'?'Free ESPN Live Mode uses no paid credits.':activeProvider()==='sharpapi'?'SharpAPI free tier allows 12 requests/min.':'Uses Odds API credits. Pauses if fewer than 40 remain. Est. '+estimateScanCredits()+' credits / scan.')+'</div></div>';
     h+='<div class="switch'+(S.autoRefresh?' on':'')+'" onclick="S.autoRefresh=!S.autoRefresh;save();scheduleAutoRefresh();render()"><i></i></div></div>';
@@ -1547,9 +1804,14 @@ function render(){
       h+='</div>';
 
       h+='<div style="display:flex;gap:4px;margin:10px 0;flex-wrap:wrap">';
-      [['ALL','All verdicts',''],['KEEP','KEEP','keep'],['RECHECK','RECHECK','recheck'],['DROP','DROP','drop']].forEach(([k,l,cls])=>{
+      [['KEEP','KEEP','keep'],['RECHECK','RECHECK','recheck'],['DROP','DROP','drop'],['ALL','ALL','']].forEach(([k,l,cls])=>{
         const cnt=k==='ALL'?S.edges.length:S.edges.filter(e=>e.verdict===k).length;
         h+='<button class="chip '+cls+(S.filterVerdict===k?' on':'')+'" onclick="S.filterVerdict=\''+k+'\';render()">'+l+' ('+cnt+')</button>';
+      });
+      h+='</div>';
+      h+='<div style="display:flex;gap:4px;margin:0 0 10px;flex-wrap:wrap">';
+      [['ALL','All books'],['BETONLINE','BetOnline'],['KALSHI','Kalshi']].forEach(([k,l])=>{
+        h+='<button class="chip'+(S.filterTarget===k?' on':'')+'" onclick="S.filterTarget=\''+k+'\';render()">'+l+'</button>';
       });
       h+='</div>';
       h+='<div style="display:flex;gap:4px;margin:0 0 10px;flex-wrap:wrap">';
@@ -1571,19 +1833,26 @@ function render(){
       [['ev','EV'],['fairProb','PROB'],['kelly','KELLY']].forEach(([k,l])=>{h+='<button class="chip'+(S.sortBy===k?' on':'')+'" style="font-size:9px;padding:3px 10px" onclick="S.sortBy=\''+k+'\';render()">'+l+'</button>'});
       h+='</div>';
 
+      if(!sorted.length){
+        h+='<div class="empty"><div style="font-size:22px;opacity:.35">KEEP</div><div style="margin-top:8px">No '+esc(S.filterVerdict)+' picks on this slate. Tap RECHECK or ALL to inspect flagged plays, or open KALSHI / CALC.</div>';
+        h+='<div class="btn-row" style="margin-top:12px"><button class="sm-btn" onclick="S.filterVerdict=\'RECHECK\';render()">SHOW RECHECK</button><button class="sm-btn" onclick="S.filterVerdict=\'ALL\';render()">SHOW ALL</button></div>';
+        h+='<div class="btn-row"><button class="sm-btn" onclick="S.tab=\'kalshi\';loadKalshiSports();render()">KALSHI VIEW</button><button class="sm-btn" onclick="S.tab=\'calc\';render()">CALCULATOR</button></div></div>';
+      }
       sorted.slice(0,60).forEach((edge,i)=>{
         const evStr=(edge.ev>=0?'+':'')+Number(edge.ev).toFixed(3);
         const pc=edge.fairProb>.6?'var(--g)':edge.fairProb>.55?'#eab308':'var(--text)';
         const onSlip=isOnSlip(edge);
-        const grade=edge.grade&&edge.grade.l?edge.grade:getGrade(edge.ev);
-        h+='<div class="edge-card" style="background:rgba('+grade.bg+',.03);border:1px solid rgba('+grade.bg+',.1)" onclick="S.expandedIdx=S.expandedIdx==='+i+'?null:'+i+';render()">';
+        const grade=displayGrade(edge);
+        h+='<div class="edge-card'+(edge.verdict==='DROP'?' dropped':'')+'" style="background:rgba('+grade.bg+',.03);border:1px solid rgba('+grade.bg+',.1)" onclick="S.expandedIdx=S.expandedIdx==='+i+'?null:'+i+';render()">';
         h+='<div class="add-btn'+(onSlip?' added':'')+'" onclick="event.stopPropagation();toggleSlip('+i+')" title="'+(onSlip?'Remove from slip':'Add to slip')+'">'+(onSlip?'✓':'+')+'</div>';
-        h+='<div class="grade" style="background:rgba('+grade.bg+',.06);border:2px solid rgba('+grade.bg+',.2);color:'+grade.c+'">'+grade.l+'</div>';
+        h+='<div class="grade'+(grade.muted?' muted':'')+'" style="background:rgba('+grade.bg+',.06);border:2px solid rgba('+grade.bg+',.2);color:'+grade.c+'">'+grade.l+'</div>';
         h+='<div class="edge-badges">';
         h+='<span style="font-size:10px;color:'+grade.c+';font-weight:700;font-family:var(--mono)">#'+(i+1)+'</span>';
         h+='<span style="font-size:10px;padding:2px 6px;border-radius:3px;background:'+edge.sportColor+'10;color:'+edge.sportColor+';border:1px solid '+edge.sportColor+'20;font-family:var(--mono);font-weight:600">'+esc(edge.sportEmoji)+' '+esc(edge.sport)+'</span>';
         h+='<span class="edge-source '+sourceClass(edge)+'">'+esc(sourceLabel(edge))+'</span>';
         h+='<span class="verdict '+verdictClass(edge.verdict)+'">'+esc(edge.verdict||'KEEP')+'</span>';
+        if(edge.betonlinePrice!=null)h+='<span class="edge-source src-sharp">BetOnline '+fmtOdds(edge.betonlinePrice)+(edge.betonlineEv!=null?' · EV '+(edge.betonlineEv>=0?'+':'')+Number(edge.betonlineEv).toFixed(3):'')+'</span>';
+        if(edge.kalshiCents!=null)h+='<span class="edge-source src-both">Kalshi '+edge.kalshiCents+'¢</span>';
         if(edge.steam&&edge.steam.triggered)h+='<span class="verdict v-unless">UNLESS</span>';
         h+='</div>';
         h+='<div style="font-size:16px;font-weight:700;color:#fff;padding-right:85px;line-height:1.3">'+esc(edge.player)+'</div>';
@@ -1630,6 +1899,103 @@ function render(){
     }else if(!S.scanning&&S.scanProgress===0){
       h+='<div class="empty"><div style="font-size:28px;opacity:.3">⌕</div><div style="margin-top:8px">Scan live odds, or load the sample snapshot to review the full pipeline.</div></div>';
     }
+  }
+
+  if(S.tab==='kalshi'){
+    h+='<div class="banner info">Kalshi sports contracts, taker fee <code>0.07 × p × (1 − p)</code> (max 1.75¢ at 50¢). Research only — this app never places orders.</div>';
+    h+='<button class="btn-scan" onclick="loadKalshiSports(true,false)" '+(S.kalshiLoading?'disabled':'')+'>'+(S.kalshiLoading?'LOADING KALSHI…':'REFRESH KALSHI SNAPSHOT')+'</button>';
+    h+='<button class="sm-btn" style="width:100%;margin:8px 0 12px" onclick="loadKalshiSports(true,true)" '+(S.kalshiLoading?'disabled':'')+'>TRY LIVE KALSHI FETCH</button>';
+    if(S.kalshiError)h+='<div class="banner warn">'+esc(S.kalshiError)+'</div>';
+    if(S.kalshiStatus)h+='<div class="meta-line">'+esc(S.kalshiStatus)+'</div>';
+    if(S.apiKey)h+='<div class="banner info">Odds API key is saved. After SCAN NOW, matched contracts use Pinnacle no-vig (or multi-book median) as fair value.</div>';
+    else h+='<div class="banner info">No Odds API key yet. Fair-value edge appears after a scan or snapshot with matching teams. CALC can still de-vig a sharp two-way by hand.</div>';
+    if(!S.kalshiMarkets.length && !S.kalshiLoading){
+      h+='<div class="empty">No Kalshi contracts loaded. Tap Refresh, or open CALC to price a contract manually.</div>';
+    }
+    (S.kalshiMarkets||[]).slice(0,40).forEach((m,i)=>{
+      const yesFee=m.yesAsk!=null?EVAnalytics.kalshiTakerFeeCents(m.yesAsk):null;
+      h+='<div class="kalshi-card">';
+      h+='<div class="kalshi-top"><span class="chip on" style="cursor:default">'+esc(m.sport)+'</span><span class="note">'+esc(m.category||'Sports')+'</span></div>';
+      h+='<div class="kalshi-title">'+esc(m.title)+'</div>';
+      h+='<div class="note">'+esc(m.yesLabel)+' / '+esc(m.ticker)+'</div>';
+      h+='<div class="mets">';
+      [{l:'YES BID',v:m.yesBid!=null?m.yesBid+'¢':'—'},{l:'YES ASK',v:m.yesAsk!=null?m.yesAsk+'¢':'—'},{l:'NO BID',v:m.noBid!=null?m.noBid+'¢':'—'},{l:'NO ASK',v:m.noAsk!=null?m.noAsk+'¢':'—'},{l:'TAKER FEE',v:yesFee!=null?yesFee.toFixed(2)+'¢':'—'}].forEach(x=>{
+        h+='<div class="met"><div class="met-l">'+x.l+'</div><div class="met-v">'+x.v+'</div></div>';
+      });
+      h+='</div>';
+      if(m.fairProb!=null){
+        h+='<div class="note">Fair '+(m.fairProb*100).toFixed(1)+'% vs '+esc(m.matchedName||'matched side')+(m.fairLabel?' · '+esc(m.fairLabel):'')+'</div>';
+        if(m.yesEv)h+='<div class="note" style="color:'+(m.yesEv.plusEv?'var(--g)':'var(--muted)')+'">YES net '+(m.yesEv.edgeCents>=0?'+':'')+m.yesEv.edgeCents.toFixed(2)+'¢ · ROI '+(m.yesEv.roiPct>=0?'+':'')+m.yesEv.roiPct.toFixed(1)+'%</div>';
+        if(m.noEv)h+='<div class="note" style="color:'+(m.noEv.plusEv?'var(--g)':'var(--muted)')+'">NO net '+(m.noEv.edgeCents>=0?'+':'')+m.noEv.edgeCents.toFixed(2)+'¢ · ROI '+(m.noEv.roiPct>=0?'+':'')+m.noEv.roiPct.toFixed(1)+'%</div>';
+      }else{
+        h+='<div class="note">No matching scan fair yet. Price this contract in CALC with a sharp two-way.</div>';
+      }
+      h+='<div class="btn-row"><button class="sm-btn" onclick="priceKalshiInCalculator('+i+',\'YES\')">PRICE YES IN CALCULATOR</button><button class="sm-btn" onclick="priceKalshiInCalculator('+i+',\'NO\')">PRICE NO IN CALCULATOR</button></div>';
+      h+='</div>';
+    });
+  }
+
+  if(S.tab==='calc'){
+    const fair=calcFairPair();
+    const fairProb=fair?fair.fairMulti:null;
+    const kalshiCents=Number(S.calc.kalshiCents);
+    const kEv=fairProb!=null && isFinite(kalshiCents)?EVAnalytics.kalshiNetEv(fairProb, kalshiCents, S.calc.feeMode):null;
+    const maxBuy=fairProb!=null?EVAnalytics.kalshiMaxBuyCents(fairProb, S.calc.feeMode):null;
+    const qk=fairProb!=null && isFinite(kalshiCents)?EVAnalytics.kalshiQuarterKelly(fairProb, kalshiCents, S.calc.feeMode, 0.25):0;
+    const p6=fairProb!=null?EVAnalytics.pick6Ev(fairProb, S.calc.pick6Legs, S.calc.pick6Mult):null;
+    const sl=fairProb!=null?EVAnalytics.sleeperEv(fairProb, S.calc.sleeperMult):null;
+    h+='<div class="banner info">Sharp-vs-soft calculator for Kalshi, DraftKings Pick6, Sleeper, and BetOnline. Enter Pinnacle, Circa, or BetOnline American odds. Research only.</div>';
+    h+='<div class="setup"><div class="setup-t">Sharp two-way</div>';
+    h+='<div class="note" style="margin-bottom:8px">Reference books: Pinnacle / Circa. Soft / user books: BetOnline, Kalshi, Pick6, Sleeper.</div>';
+    h+='<div style="display:flex;gap:4px;flex-wrap:wrap;margin-bottom:8px">';
+    ['Pinnacle','Circa','BetOnline'].forEach(b=>{h+='<button class="chip'+(S.calc.book===b?' on':'')+'" onclick="setCalcField(\'book\',\''+b+'\')">'+b+'</button>'});
+    h+='</div>';
+    h+='<div class="row r2"><div><label class="lbl">SIDE A ODDS</label><input class="inp" value="'+esc(S.calc.oddsA)+'" onblur="setCalcField(\'oddsA\',this.value)"></div>';
+    h+='<div><label class="lbl">SIDE B ODDS</label><input class="inp" value="'+esc(S.calc.oddsB)+'" onblur="setCalcField(\'oddsB\',this.value)"></div></div>';
+    h+='<div style="display:flex;gap:4px;margin-bottom:8px"><button class="chip'+(S.calc.side!=='B'?' on':'')+'" onclick="setCalcField(\'side\',\'A\')">PRICE SIDE A</button><button class="chip'+(S.calc.side==='B'?' on':'')+'" onclick="setCalcField(\'side\',\'B\')">PRICE SIDE B</button></div>';
+    if(fair){
+      h+='<div class="row r2"><div class="box"><div class="vl">MULTIPLICATIVE FAIR</div><div class="val" style="color:var(--g)">'+(fair.fairMulti*100).toFixed(2)+'%</div><div class="note" style="text-align:center">'+EVAnalytics.fairCents(fair.fairMulti).toFixed(1)+'¢</div></div>';
+      h+='<div class="box"><div class="vl">POWER FAIR</div><div class="val" style="color:var(--cyan)">'+(fair.fairPower*100).toFixed(2)+'%</div><div class="note" style="text-align:center">'+EVAnalytics.fairCents(fair.fairPower).toFixed(1)+'¢ · k='+fair.power.exponent.toFixed(3)+'</div></div></div>';
+    }else h+='<div class="banner warn">Enter two valid American odds, e.g. -145 and +115.</div>';
+    h+='</div>';
+
+    h+='<div class="setup"><div class="setup-t">Kalshi contract</div>';
+    h+='<div class="row r2"><div><label class="lbl">CONTRACT PRICE (¢)</label><input class="inp" type="number" min="1" max="99" value="'+esc(S.calc.kalshiCents)+'" onblur="setCalcField(\'kalshiCents\',this.value)"></div>';
+    h+='<div><label class="lbl">FEE MODE</label><div style="display:flex;gap:4px;margin-top:4px"><button class="chip'+(S.calc.feeMode!=='maker'?' on':'')+'" onclick="setCalcField(\'feeMode\',\'taker\')">TAKER</button><button class="chip'+(S.calc.feeMode==='maker'?' on':'')+'" onclick="setCalcField(\'feeMode\',\'maker\')">MAKER 0¢</button></div></div></div>';
+    if(kEv){
+      h+='<div class="mets">';
+      [{l:'FEE',v:kEv.feeCents.toFixed(2)+'¢'},{l:'NET EDGE',v:(kEv.edgeCents>=0?'+':'')+kEv.edgeCents.toFixed(2)+'¢',c:kEv.plusEv?'var(--g)':'var(--r)'},{l:'ROI',v:(kEv.roiPct>=0?'+':'')+kEv.roiPct.toFixed(1)+'%'},{l:'MAX BUY',v:maxBuy!=null?maxBuy.toFixed(1)+'¢':'—'},{l:'¼ KELLY',v:'$'+(S.bankroll*qk).toFixed(2)}].forEach(x=>{
+        h+='<div class="met"><div class="met-l">'+x.l+'</div><div class="met-v"'+(x.c?' style="color:'+x.c+'"':'')+'>'+x.v+'</div></div>';
+      });
+      h+='</div>';
+    }
+    h+='</div>';
+
+    h+='<div class="setup"><div class="setup-t">DraftKings Pick6</div>';
+    h+='<div class="note" style="margin-bottom:8px">Presets are editable floors. Confirm the multiplier on the Pick6 entry screen.</div>';
+    h+='<div style="display:flex;gap:4px;flex-wrap:wrap;margin-bottom:8px">';
+    [2,3,4,5,6].forEach(n=>{h+='<button class="chip'+(Number(S.calc.pick6Legs)===n?' on':'')+'" onclick="setCalcField(\'pick6Legs\','+n+')">'+n+' LEG</button>'});
+    h+='</div>';
+    h+='<label class="lbl">SLIP MULTIPLIER</label><input class="inp" type="number" step="0.1" min="1.1" value="'+esc(S.calc.pick6Mult)+'" onblur="setCalcField(\'pick6Mult\',this.value)">';
+    if(p6){
+      h+='<div class="mets" style="margin-top:8px">';
+      [{l:'PER-LEG BE',v:(p6.perLegBreakEven*100).toFixed(2)+'%'},{l:'PER-LEG EDGE',v:((p6.perLegEdge)*100>=0?'+':'')+(p6.perLegEdge*100).toFixed(2)+' pts',c:p6.plusEv?'var(--g)':'var(--r)'},{l:'SLIP EV',v:(p6.slipEv>=0?'+':'')+(p6.slipEv*100).toFixed(1)+'%'}].forEach(x=>{
+        h+='<div class="met"><div class="met-l">'+x.l+'</div><div class="met-v"'+(x.c?' style="color:'+x.c+'"':'')+'>'+x.v+'</div></div>';
+      });
+      h+='</div>';
+    }
+    h+='</div>';
+
+    h+='<div class="setup"><div class="setup-t">Sleeper Picks</div>';
+    h+='<label class="lbl">PER-PICK MULTIPLIER</label><input class="inp" type="number" step="0.01" min="1.01" value="'+esc(S.calc.sleeperMult)+'" onblur="setCalcField(\'sleeperMult\',this.value)">';
+    if(sl){
+      h+='<div class="mets" style="margin-top:8px">';
+      [{l:'BREAK-EVEN',v:(sl.breakEven*100).toFixed(2)+'%'},{l:'EDGE',v:((sl.edge)*100>=0?'+':'')+(sl.edge*100).toFixed(2)+' pts',c:sl.plusEv?'var(--g)':'var(--r)'},{l:'NET EV',v:(sl.ev>=0?'+':'')+(sl.ev*100).toFixed(1)+'%'}].forEach(x=>{
+        h+='<div class="met"><div class="met-l">'+x.l+'</div><div class="met-v"'+(x.c?' style="color:'+x.c+'"':'')+'>'+x.v+'</div></div>';
+      });
+      h+='</div>';
+    }
+    h+='</div>';
   }
 
   if(S.tab==='slip'){
@@ -1754,9 +2120,11 @@ function render(){
     h+='<button class="sm-btn" style="width:100%;margin-top:8px;color:var(--g);border-color:rgba(0,255,170,.12)" onclick="S.sharpKey=document.getElementById(\'sharpKeyInput\').value.trim();if(S.sharpKey)S.oddsProvider=\'sharpapi\';save();render()">SAVE SHARPAPI KEY</button></div>';
 
     h+='<div class="setup"><div class="setup-t">The Odds API Key (optional)</div>';
-    h+='<p class="note" style="margin-bottom:8px">Optional multi-book + Pinnacle consensus from the-odds-api.com. Not required for live ESPN scans.</p>';
-    h+='<input class="inp" type="password" id="apiKeyInput" placeholder="Paste your Odds API key here" value="'+esc(S.apiKey)+'">';
-    h+='<button class="sm-btn" style="width:100%;margin-top:8px;color:var(--g);border-color:rgba(0,255,170,.12)" onclick="S.apiKey=document.getElementById(\'apiKeyInput\').value.trim();if(S.apiKey)S.oddsProvider=\'oddsapi\';save();render()">SAVE ODDS API KEY</button></div>';
+    h+='<p class="note" style="margin-bottom:8px">First-class sharp-vs-soft path. Game scans request Pinnacle, Circa, BetOnline, DraftKings, FanDuel, and Kalshi. Fair value is de-vigged Pinnacle, falling back to the multi-book median. Pick6 <code>us_dfs</code> props stay on-demand so a page load never burns that quota. The key stays in this browser only.</p>';
+    h+='<input class="inp" type="password" id="apiKeyInput" placeholder="Paste your Odds API key here" value="'+esc(S.apiKey)+'" autocomplete="off">';
+    h+='<button class="sm-btn" style="width:100%;margin-top:8px;color:var(--g);border-color:rgba(0,255,170,.12)" onclick="S.apiKey=document.getElementById(\'apiKeyInput\').value.trim();if(S.apiKey)S.oddsProvider=\'oddsapi\';save();render()">SAVE ODDS API KEY</button>';
+    h+=renderQuotaChip();
+    h+='<div class="note">Quota headers <code>x-requests-remaining</code> / <code>x-requests-used</code> update after SCAN NOW or closing-line capture. Free ESPN Live Mode stays the default when no key is saved.</div></div>';
 
     h+='<div class="setup"><div class="setup-t">Scanner Config</div>';
     h+='<div class="row r2"><div><label class="lbl">BANKROLL ($)</label><input class="inp" type="number" value="'+S.bankroll+'" onblur="S.bankroll=+this.value;save()"></div>';
@@ -1811,5 +2179,8 @@ async function boot(){
     try{await scoutPublicData(CORE_SPORTS);S.edges=applySkeptic(S.edges);render()}catch(e){}
   }
   scheduleAutoRefresh();
+  if(S.apiKey){
+    oddsGet(oddsApiUrl('/sports')).then(()=>{save();render()}).catch(()=>{});
+  }
 }
 boot();
